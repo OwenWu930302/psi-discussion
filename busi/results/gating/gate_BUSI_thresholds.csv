@@ -1,0 +1,3 @@
+﻿model,feature,quantile,tau,train_n,train_above,train_empty
+HSAM_ctrl,psi8_rotation,0.7,0.0535973,517,155,0
+UKAN_base2,psi8_rotation,0.7,0.392725,517,155,0
