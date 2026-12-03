@@ -9,6 +9,7 @@
 6. 那 9 張大多各自獨立：把其中 6 張搬進訓練集，留下的 3 張多半仍是 0，9 張中只有 2 張（`benign (223)` 0.76、`benign (257)` 0.92）被同類影像帶起來（第 9 節）。
 7. 梯度對齊：Ψ8 加權清單的梯度和測試失敗影像的方向相反（17 維 rho_G −0.40、4,721 維 −0.37），隨機一般訓練影像也是負的（−0.18、−0.29），所以加權救不了這些影像（第 8.3 節）。
 8. 推論時換模型：只看 H-SAM 的 Ψ8，超過門檻（訓練集第 50–90 百分位）就改用 U-KAN，每個門檻都比只用 H-SAM 差（−0.019 到 −0.036，p < 0.05）；換錯的約為換對的 2 倍（第 10 節；所有模型的比較長條圖在第 10.1 節）。
+9. 目前平均 Dice 最高的是 5 個 H-SAM 模型（對照組、官方 loss、三個 Ψ 專家）的多數決：0.8326，比 H-SAM 對照組 +0.0045，但不顯著（p = 0.29）（第 10.2 節）。
 
 模型、切分、400 epoch、超參數、評估方式全部與 [U-KAN 官方](https://github.com/CUHK-AIM-Group/U-KAN) 相同，分析一律用最後一個 epoch（last）。
 對照組 base2、base3、moved、Ψ 專家的逐張結果在 [psi-weighted-ukan/results/percase](https://github.com/OwenWu930302/psi-weighted-ukan/tree/main/results/percase)。
@@ -50,6 +51,7 @@ SAM 類模型（H-SAM，CVPR 2024）的 Ψ 加權結果在 [psi-weighted-hsam](h
 | [results/examples/](results/examples/) | 預測圖（綠 = 標註、紅 = 預測、黃字 = Dice）：perturb/、sweep/ = 那 9 張的擾動與平移；low_other/ = 第 7.1 節的 6 張；benign_116/ = 原圖、標註、base2 輸出 |
 | [results/group_lists/](results/group_lists/) | 第 9 節每個分組模型搬進訓練集的 6 張 |
 | [results/gating/](results/gating/) | 第 10 節：只看 H-SAM 的 Ψ8 門檻換模型（`gate_simple_BUSI_*`），U-KAN × H-SAM |
+| [results/ensemble/](results/ensemble/) | 第 10.2 節：5 個 H-SAM 多數決（`vote_hsam5_BUSI_*`） |
 
 ## 1. 我們改了什麼：訓練時即時的資料增強，沒有增加樣本
 
@@ -432,9 +434,33 @@ H-SAM 對照組 `ctrl` 平均比 U-KAN 對照組 `base2` 好（0.8281 vs 0.7818�
 ![models](results/analysis/models_overview_BUSI.png)
 
 - 測試集 130 張，last，Dice 都在 256×256 計算；深色 = 對照組；* = 與 H-SAM 對照組的 Wilcoxon 配對檢定 p < 0.05。
-- U-KAN（藍）：base2（對照組）、base3（原版重訓）、三個 Ψ 專家（[psi-weighted-ukan](https://github.com/OwenWu930302/psi-weighted-ukan)）；H-SAM（橘）：ctrl（對照組）、base（官方 loss）、三個 Ψ 專家（[psi-weighted-hsam](https://github.com/OwenWu930302/psi-weighted-hsam)）；綠：上面 5 個門檻。
+- U-KAN（藍）：base2（對照組）、base3（原版重訓）、三個 Ψ 專家（[psi-weighted-ukan](https://github.com/OwenWu930302/psi-weighted-ukan)）；H-SAM（橘）：ctrl（對照組）、base（官方 loss）、三個 Ψ 專家（[psi-weighted-hsam](https://github.com/OwenWu930302/psi-weighted-hsam)）；綠：上面 5 個門檻；黃：5 個 H-SAM 多數決（第 10.2 節）。
 - 所有 U-KAN 模型都顯著低於 H-SAM 對照組；H-SAM 的 4 個模型與對照組差 −0.005 到 +0.001，都不顯著；Ψ8 門檻換模型在每個門檻都顯著較差。
-- 程式：[models_overview.py](code/models_overview.py)（讀 psi-weighted-ukan、psi-weighted-hsam 的逐張結果與本資料夾的 gate_simple_BUSI_summary.csv）。
+- 程式：[models_overview.py](code/models_overview.py)（讀 psi-weighted-ukan、psi-weighted-hsam 的逐張結果與本資料夾的 gate_simple_BUSI_summary.csv、vote_hsam5_BUSI_summary.csv）。
+
+### 10.2 目前最高：5 個 H-SAM 多數決 — [vote_hsam5_BUSI_summary.csv](results/ensemble/vote_hsam5_BUSI_summary.csv)
+
+**做法**（[vote_hsam5.py](code/vote_hsam5.py)）
+1. 5 個 H-SAM 模型各自預測同一張測試影像：ctrl（對照組）、base（官方 loss）、psi1w3n、psi6w3n、psi8w3n（三個 Ψ 專家），皆為 last。
+2. 5 個預測遮罩都縮到 256×256；每個像素數有幾個模型判為腫瘤。
+3. 3 個以上（過半）判為腫瘤 → 腫瘤；否則 → 背景。
+4. 不需要門檻、不需要再訓練，推論時不看標註；標註只在最後評估（Dice 在 256×256 計算）。代價是推論要跑 5 個模型。
+
+**結果**（測試集 130 張；p = 與 H-SAM 對照組的 Wilcoxon 配對檢定）
+
+| 模型 | 平均 Dice | 中位數 | Dice < 0.5 | 和對照組比 | p | 變好 / 變差 |
+|---|---|---|---|---|---|---|
+| H-SAM ctrl（對照組） | 0.8281 | 0.9259 | 14 | — | — | — |
+| H-SAM base | 0.8292 | 0.9198 | 12 | +0.0011 | 0.27 | 57 / 70 |
+| H-SAM psi1w3n | 0.8244 | 0.9222 | 13 | −0.0037 | 0.31 | 58 / 69 |
+| H-SAM psi6w3n | 0.8228 | 0.9190 | 14 | −0.0053 | 0.47 | 62 / 66 |
+| H-SAM psi8w3n | 0.8233 | 0.9192 | 13 | −0.0048 | 0.07 | 57 / 70 |
+| **5 個多數決** | **0.8326** | 0.9262 | **12** | **+0.0045** | 0.29 | 70 / 56 |
+
+- 多數決比每一個單一模型都高：比對照組 +0.0045（不顯著），比最高的單一模型 base +0.0034（p = 0.04）；Dice < 0.5 從 14 張減為 12 張。
+- 變化最大的影像：`benign (257)` +0.47、`malignant (89)` +0.15；`malignant (60)` −0.22。
+- 參考：集成（ensemble）可降低單一模型設定的影響——Kamnitsas et al., *Ensembles of Multiple Models and Architectures for Robust Brain Tumour Segmentation*（EMMA），MICCAI 2017 BrainLes（[arXiv 1711.01468](https://arxiv.org/abs/1711.01468)）。EMMA 是平均各模型的機率再取最大類別；這裡用的是較簡單的遮罩多數決。
+- 注意：多數決是在比較數種合併方法後挑出的最高者，結果偏樂觀。
 
 ## CSV 欄位（以實際一列說明）
 
@@ -450,6 +476,7 @@ H-SAM 對照組 `ctrl` 平均比 U-KAN 對照組 `base2` 好（0.8281 vs 0.7818�
 - `group_BUSI_percase.csv`：`g1,busi_UKAN_moved_g1,benign (223),yes,0.0100,0.9711,0.7560,0.7460` = 組別、模型、影像、是否留在測試集、base2、moved、分組模型、分組模型 − base2。
 - `gate_simple_BUSI_summary.csv`：`psi8_gate_simple,0.7000,0.0536,155,130,49,14,32,0.7999,0.9221,18,-0.0282,0.0076` = 方法（always_hsam / always_ukan / psi8_gate_simple）、分位數、門檻 τ、訓練集 > τ 的張數、測試張數、改用 U-KAN 的張數、換對、換錯、平均 Dice、中位數、< 0.5 張數、和只用 H-SAM 的差、p。
 - `models_overview_BUSI.csv`：`U-KAN,base2,yes,,130,0.7818,19,-0.0463,0.0000` = 類別、模型、是否對照組、備註（門檻的 τ 與換了幾張）、測試張數、平均 Dice、< 0.5 張數、和 H-SAM 對照組的差、p。
+- `vote_hsam5_BUSI_summary.csv`：`vote_hsam5,130,0.8326,0.9262,12,0.0045,0.2873,70,56` = 模型、測試張數、平均 Dice、中位數、< 0.5 張數、和 H-SAM 對照組的差、p、變好 / 變差張數。`vote_hsam5_BUSI_percase.csv`：每張一列，5 個模型與多數決的 Dice。
 - `gate_simple_BUSI_percase.csv`：每張測試影像一列：H-SAM Ψ8、H-SAM 預測為空、H-SAM Dice、U-KAN Dice、兩者的差（U-KAN − H-SAM）、各門檻是否改用 U-KAN（`use_ukan_q50`…`use_ukan_q90`，1 = 換）。
 - `results/diagnostics/*/per_case.csv`：每張測試影像一列，`is_failure`（Dice < 0.5）、`failure_type`、`gt_rank`（命中的候選名次）、`gt_max_prob`（標註內最高機率）、梯度對齊（`rho_max`、`rho_G`、`A`…，只有 seed2981 有）、`flag_psi*`（是否被該 Ψ 標記）。
 
@@ -466,6 +493,7 @@ python busi/code/make_busi_results.py --busi_repo ../psi-weighted-ukan --disc .
 ```
 python predict_hsam.py --lora_ckpt ../outputs/busi_HSAM_ctrl/<資料夾>/epoch_249.pth --data ../data/busi --out ../outputs/gate/hsam_ctrl_last --psi   # H-SAM ctrl 的 Ψ8（psi-weighted-hsam 的 hsam_extension）
 python gate_simple.py --hsam ../outputs/gate/hsam_ctrl_last
+python vote_hsam5.py                                            # 第 10.2 節：5 個 H-SAM 多數決
 ```
 
 第 10.1 節長條圖（psi-discussion 根目錄，三個倉庫 clone 在同一層）：

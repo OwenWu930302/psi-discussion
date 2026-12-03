@@ -14,3 +14,4 @@ psi8_gate,60%,no,"tau 0.0443, 63 switched",130,0.7929,19,-0.0352,0.0029
 psi8_gate,70%,no,"tau 0.0536, 49 switched",130,0.7999,18,-0.0282,0.0076
 psi8_gate,80%,no,"tau 0.0641, 41 switched",130,0.8005,18,-0.0276,0.0089
 psi8_gate,90%,no,"tau 0.0991, 26 switched",130,0.8087,15,-0.0194,0.0308
+ensemble,vote_hsam5,no,"5 H-SAM models, majority vote",130,0.8326,12,0.0045,0.2873
