@@ -1,0 +1,16 @@
+﻿family,model,control,note,n_test,mean_dice,n_below_05,delta_vs_hsam_ctrl,p_vs_hsam_ctrl
+U-KAN,base2,yes,,130,0.7818,19,-0.0463,0.0000
+U-KAN,base3,no,,130,0.7912,17,-0.0369,0.0048
+U-KAN,psi1w3n,no,,130,0.7890,17,-0.0391,0.0005
+U-KAN,psi6w3n,no,,130,0.7965,16,-0.0316,0.0055
+U-KAN,psi8w3n,no,,130,0.8040,16,-0.0241,0.0039
+H-SAM,ctrl,yes,,130,0.8281,14,0.0000,
+H-SAM,base,no,,130,0.8292,12,0.0011,0.2653
+H-SAM,psi1w3n,no,,130,0.8244,13,-0.0037,0.3031
+H-SAM,psi6w3n,no,,130,0.8228,14,-0.0053,0.4726
+H-SAM,psi8w3n,no,,130,0.8233,13,-0.0048,0.0715
+psi8_gate,50%,no,"tau 0.0383, 69 switched",130,0.7922,19,-0.0359,0.0031
+psi8_gate,60%,no,"tau 0.0443, 63 switched",130,0.7929,19,-0.0352,0.0029
+psi8_gate,70%,no,"tau 0.0536, 49 switched",130,0.7999,18,-0.0282,0.0076
+psi8_gate,80%,no,"tau 0.0641, 41 switched",130,0.8005,18,-0.0276,0.0089
+psi8_gate,90%,no,"tau 0.0991, 26 switched",130,0.8087,15,-0.0194,0.0308
