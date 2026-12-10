@@ -39,6 +39,23 @@ Usage:
     python failure_diagnostics.py --npz cases.npz --out-dir out/ --delta 0.5 \
         --tau convex=0.3 --tau shadow=0.25 --shape-features convex genus
     python failure_diagnostics.py --selftest
+
+TWO-MODEL ROUTING MODE (Part D of routing_theory.tex):  --two-model
+  Compares two models A and B (e.g. U-KAN, H-SAM) from their predicted masks and
+  decides, subset by subset, which model to use. Computes
+    * per-case Dice loss of A and B, W = L_A - L_B, and d_J = Jaccard distance(pred_A, pred_B)
+    * D_k (subset mean of W), E|W|, oracle gain 0.5(E|W| - |E W|), and the label-free ceiling E[d_J]
+    * the safe-switching assignment of Theorem D4 (Hoeffding or empirical-Bernstein threshold t_k)
+    * a cross-fitted (honest) fused risk vs the best single model, and the split certificate of Cor. D5
+    * optional soft per-subset weights (Prop. D6) if probability maps are given
+  NPZ keys:  gts (N,H,W), preds_a (N,H,W), preds_b (N,H,W) [binary masks, same size],
+             features (N,F) + feature_names (F,)   [label-free subset features],
+             subset_id (N,) [optional, instead of --bins], probs_a, probs_b (N,H,W) [optional]
+  A built-in feature named "dJ" (Jaccard disagreement of the two predictions) can be used in --bins;
+  a bin whose upper cut is s gets the provable range c = min(1, 2 s)  (Cor. D4').
+  Example:
+    python failure_diagnostics.py --two-model --npz two.npz --bins dJ=0.05,0.15 --bins convex=q3 \
+        --default B --alpha 0.1 --bound hoeffding --cv 5
 """
 import argparse
 import csv
@@ -442,6 +459,385 @@ def selftest():
     return 0 if ok else 1
 
 
+# ----------------------------------------------------------------------------
+# TWO-MODEL ROUTING (Part D of routing_theory.tex)
+# ----------------------------------------------------------------------------
+def jaccard_distance(a, b):
+    """d_J(a,b) = 1 - |a & b| / |a | b|, with d_J(empty, empty) = 0. A metric on sets."""
+    a = np.asarray(a).astype(bool)
+    b = np.asarray(b).astype(bool)
+    u = (a | b).sum()
+    return 0.0 if u == 0 else float(1.0 - (a & b).sum() / u)
+
+
+def parse_bins(items, features):
+    """'name=c1,c2,...' (cut points) or 'name=qN' (N equal-frequency bins) -> [(name, cuts)]."""
+    specs = []
+    for it in items:
+        name, val = it.split("=", 1)
+        if name not in features:
+            raise ValueError(f"unknown feature '{name}' (available: {sorted(features)})")
+        if val.startswith("q"):
+            q = int(val[1:])
+            cuts = np.unique(np.quantile(np.asarray(features[name], float), np.arange(1, q) / q))
+        else:
+            cuts = np.array(sorted(float(v) for v in val.split(",")))
+        specs.append((name, cuts))
+    return specs
+
+
+def make_subsets(features, specs, n):
+    """Bins are (-inf,c1], (c1,c2], ..., (cm,inf); cross product over specs.
+
+    Returns sid (N,), labels, and dj_upper (upper edge of the 'dJ' bin, inf if none),
+    which gives the provable range c_k = min(1, 2*dj_upper) (Cor. D4').
+    """
+    if not specs:
+        return np.zeros(n, int), ["all"], [np.inf]
+    key = np.stack([np.digitize(np.asarray(features[nm], float), cuts, right=True) for nm, cuts in specs], 1)
+    uniq, sid = np.unique(key, axis=0, return_inverse=True)
+    sid = np.asarray(sid).reshape(-1)
+    labels, dj_up = [], []
+    for row in uniq:
+        parts, up = [], np.inf
+        for (nm, cuts), b in zip(specs, row):
+            lo = "-inf" if b == 0 else f"{cuts[b - 1]:g}"
+            hi = "inf" if b == len(cuts) else f"{cuts[b]:g}"
+            parts.append(f"{nm} in ({lo},{hi}]")
+            if nm == "dJ" and b < len(cuts):
+                up = min(up, float(cuts[b]))
+        labels.append(" & ".join(parts))
+        dj_up.append(up)
+    return sid, labels, dj_up
+
+
+def switch_threshold(u, c, K, alpha, bound):
+    """t_k of Theorem D4. u = gain of switching default->alternative on subset k, |u| <= c."""
+    n = len(u)
+    if bound == "none":
+        return 0.0                                   # plug-in rule (winner's-curse biased)
+    if n < 2:
+        return float("inf")
+    if bound == "hoeffding":
+        return float(c * np.sqrt(2.0 * np.log(K / alpha) / n))
+    if bound == "bernstein":                         # Maurer & Pontil (2009) Thm 4 rescaled to [-c, c]
+        L = np.log(2.0 * K / alpha)
+        return float(np.sqrt(2.0 * np.var(u, ddof=1) * L / n) + 14.0 * c * L / (3.0 * (n - 1)))
+    raise ValueError(bound)
+
+
+def assign_switches(u, sid, K, c, alpha, bound, min_n):
+    """Per-subset decision: switch iff mean(u) > t_k. Subsets with n < min_n are never switched."""
+    out = []
+    for k in range(K):
+        m = sid == k
+        n = int(m.sum())
+        if n < min_n:
+            out.append(dict(n=n, uhat=float(u[m].mean()) if n else float("nan"), t=float("inf"), switch=False))
+            continue
+        uh = float(u[m].mean())
+        t = switch_threshold(u[m], float(c[k]), K, alpha, bound)
+        out.append(dict(n=n, uhat=uh, t=t, switch=bool(uh > t)))
+    return out
+
+
+def _default_model(LA, LB, default):
+    return default if default in ("A", "B") else ("A" if LA.mean() <= LB.mean() else "B")
+
+
+def crossfit(LA, LB, sid, K, c, folds, alpha, bound, min_n, default, seed):
+    """Honest estimate: the assignment for each fold is chosen on the other folds only."""
+    N = len(LA)
+    fold = np.random.default_rng(seed).permutation(N) % folds
+    safe, plug, best = np.empty(N), np.empty(N), np.empty(N)
+    for f in range(folds):
+        tr, te = fold != f, fold == f
+        d = _default_model(LA[tr], LB[tr], default)
+        Ld, Lalt = (LA, LB) if d == "A" else (LB, LA)
+        u = Ld - Lalt
+        for tgt, bd in ((safe, bound), (plug, "none")):
+            sw = np.array([x["switch"] for x in assign_switches(u[tr], sid[tr], K, c, alpha, bd, min_n)])
+            tgt[te] = np.where(sw[sid[te]], Lalt[te], Ld[te])
+        best[te] = Ld[te]
+    return safe, plug, best
+
+
+def split_certify(LA, LB, sid, K, c, alpha, bound, min_n, default, frac, seed):
+    """Cor. D5: choose the switch set on one part, certify the total gain on the other."""
+    N = len(LA)
+    perm = np.random.default_rng(seed).permutation(N)
+    n1 = int(frac * N)
+    i1, i2 = perm[:n1], perm[n1:]
+    d = _default_model(LA[i1], LB[i1], default)
+    Ld, Lalt = (LA, LB) if d == "A" else (LB, LA)
+    u = Ld - Lalt
+    dec = assign_switches(u[i1], sid[i1], K, c, alpha, bound, min_n)
+    sw = np.array([x["switch"] for x in dec])
+    if not sw.any():
+        return dict(default=d, switched=[], G_hat=0.0, G_lower_bound=0.0, n_certify=int(len(i2)), certified=False)
+    cstar = float(max(c[k] for k in np.where(sw)[0]))
+    g = np.where(sw[sid[i2]], u[i2], 0.0)
+    lb = float(g.mean() - cstar * np.sqrt(2.0 * np.log(1.0 / alpha) / len(i2)))
+    return dict(default=d, switched=[int(k) for k in np.where(sw)[0]], G_hat=float(g.mean()),
+                G_lower_bound=lb, n_certify=int(len(i2)), certified=bool(lb > 0))
+
+
+def soft_brier(pa, pb, gt, sid, K):
+    """Prop. D6 (in-sample): per-subset Brier risks, ambiguity, optimal lambda_A, soft vs hard risk."""
+    out = []
+    for k in range(K):
+        m = sid == k
+        if not m.any():
+            out.append(None)
+            continue
+        a, b, y = (np.asarray(x[m], float) for x in (pa, pb, gt))
+        RA, RB, amb = ((a - y) ** 2).mean(), ((b - y) ** 2).mean(), ((a - b) ** 2).mean()
+        lam = 0.5 if amb <= 0 else float(np.clip((RB - RA + amb) / (2 * amb), 0, 1))
+        out.append(dict(R_A=float(RA), R_B=float(RB), ambiguity=float(amb), lambda_A=lam,
+                        R_soft=float(((lam * a + (1 - lam) * b - y) ** 2).mean()),
+                        R_hard_best=float(min(RA, RB)), soft_strictly_better=bool(abs(RA - RB) < amb)))
+    return out
+
+
+def _boot_ci_mean(x, B=1000, alpha=0.05, seed=0):
+    x = np.asarray(x, float)
+    if len(x) < 2:
+        return [float("nan"), float("nan")]
+    idx = np.random.default_rng(seed).integers(0, len(x), (B, len(x)))
+    return [float(v) for v in np.quantile(x[idx].mean(1), [alpha / 2, 1 - alpha / 2])]
+
+
+def analyse_two_models(d, bins=None, default="auto", alpha=0.1, bound="hoeffding", c_assume=1.0,
+                       cv=5, min_n=20, split_frac=0.5, seed=0):
+    from scipy.stats import wilcoxon
+    gts = np.asarray(d["gts"]).astype(bool)
+    pa, pb = np.asarray(d["preds_a"]).astype(bool), np.asarray(d["preds_b"]).astype(bool)
+    N = len(gts)
+    LA = np.array([1.0 - dice(pa[i], gts[i]) for i in range(N)])
+    LB = np.array([1.0 - dice(pb[i], gts[i]) for i in range(N)])
+    dJ = np.array([jaccard_distance(pa[i], pb[i]) for i in range(N)])
+    jA = np.array([jaccard_distance(pa[i], gts[i]) for i in range(N)])
+    jB = np.array([jaccard_distance(pb[i], gts[i]) for i in range(N)])
+    W = LA - LB
+
+    features = {}
+    if "features" in d:
+        F = np.asarray(d["features"], float)
+        names = [str(x) for x in d.get("feature_names", [f"f{j}" for j in range(F.shape[1])])]
+        features = {nm: F[:, j] for j, nm in enumerate(names)}
+    features["dJ"] = dJ
+    if "subset_id" in d:
+        uq, sid = np.unique(np.asarray(d["subset_id"]), return_inverse=True)
+        sid = np.asarray(sid).reshape(-1)
+        labels, dj_up = [f"subset {u}" for u in uq], [np.inf] * len(uq)
+    else:
+        sid, labels, dj_up = make_subsets(features, parse_bins(bins or [], features), N)
+    K = len(labels)
+    c = np.array([min(1.0, c_assume, 2.0 * u) if np.isfinite(u) else min(1.0, c_assume) for u in dj_up])
+
+    # ---- pooled / paired statistics and the label-free ceiling (Prop. D3)
+    try:
+        wp = float(wilcoxon(W).pvalue)
+    except ValueError:
+        wp = float("nan")
+    oracle = 0.5 * (np.abs(W).mean() - abs(W.mean()))
+    summary = dict(
+        n_cases=int(N), n_subsets=int(K), alpha=alpha, bound=bound,
+        range_assumption_used=bool(c_assume < 1.0),
+        pooled=dict(mean_dice_A=float(1 - LA.mean()), mean_dice_B=float(1 - LB.mean()),
+                    mean_W_lossA_minus_lossB=float(W.mean()), W_ci95=_boot_ci_mean(W, seed=seed), wilcoxon_p=wp,
+                    E_abs_W=float(np.abs(W).mean()), oracle_gain_case_level=float(oracle),
+                    mean_dJ=float(dJ.mean()), label_free_ceiling_E_dJ=float(dJ.mean()),
+                    ceiling_holds=bool(oracle <= dJ.mean() + 1e-9),
+                    violations_jaccard=int((np.abs(jA - jB) > dJ + 1e-9).sum()),
+                    violations_dice=int((np.abs(W) > 2 * dJ + 1e-6).sum())))
+
+    # ---- subset table and safe-switching assignment (Thm D4); default chosen on all data (in-sample)
+    dflt = _default_model(LA, LB, default)
+    Ld, Lalt = (LA, LB) if dflt == "A" else (LB, LA)
+    u = Ld - Lalt
+    dec = assign_switches(u, sid, K, c, alpha, bound, min_n)
+    sw = np.array([x["switch"] for x in dec])
+    table = []
+    for k in range(K):
+        m = sid == k
+        table.append(dict(subset=labels[k], n=int(m.sum()), p=float(m.mean()),
+                          D_k=float(W[m].mean()) if m.any() else float("nan"),
+                          sd_W=float(W[m].std(ddof=1)) if m.sum() > 1 else float("nan"),
+                          mean_dJ=float(dJ[m].mean()) if m.any() else float("nan"),
+                          c_k=float(c[k]), t_k=dec[k]["t"], gain_of_switching=dec[k]["uhat"],
+                          switch_to_alternative=dec[k]["switch"],
+                          certified_gain_lower_bound=(dec[k]["uhat"] - dec[k]["t"]) if dec[k]["switch"] else None,
+                          better_by_plugin="A" if m.any() and W[m].mean() < 0 else "B"))
+    summary["default_model_in_sample"] = dflt
+    summary["subsets"] = table
+    summary["safe_assignment"] = dict(
+        default=dflt, alternative="B" if dflt == "A" else "A",
+        switched_subsets=[labels[k] for k in np.where(sw)[0]],
+        statement=("With probability >= 1-alpha every switched subset is truly better on the alternative model "
+                   "and the fused rule is not worse than the default (Thm D4); needs a default chosen independently "
+                   "of this sample, so treat the in-sample default as indicative.") if sw.any() else
+                  "No subset passes the safe threshold: keep the default model (or collect more cases).")
+    p = np.array([t["p"] for t in table])
+    Dk = np.array([t["D_k"] for t in table])
+    ok = ~np.isnan(Dk)
+    RAk = np.array([LA[sid == k].mean() if (sid == k).any() else np.nan for k in range(K)])
+    RBk = np.array([LB[sid == k].mean() if (sid == k).any() else np.nan for k in range(K)])
+    summary["in_sample_OPTIMISTIC"] = dict(
+        risk_A=float(LA.mean()), risk_B=float(LB.mean()),
+        plugin_partition_gain=float(0.5 * ((p[ok] * np.abs(Dk[ok])).sum() - abs((p[ok] * Dk[ok]).sum()))),
+        risk_plugin_best_per_subset=float((p[ok] * np.minimum(RAk[ok], RBk[ok])).sum()),
+        risk_safe_rule=float(np.where(sw[sid], Lalt, Ld).mean()))
+
+    # ---- honest estimates
+    if cv and cv >= 2:
+        safe, plug, best = crossfit(LA, LB, sid, K, c, cv, alpha, bound, min_n, default, seed)
+        summary["cross_fitted"] = dict(
+            folds=cv, risk_best_single=float(best.mean()), risk_safe_rule=float(safe.mean()),
+            risk_plugin_rule=float(plug.mean()),
+            gain_safe_vs_best_single=float((best - safe).mean()), gain_safe_ci95=_boot_ci_mean(best - safe, seed=seed),
+            gain_plugin_vs_best_single=float((best - plug).mean()), gain_plugin_ci95=_boot_ci_mean(best - plug, seed=seed),
+            note="best_single = in-fold better pooled model (or the --default model); plug-in = switch where the "
+                 "subset mean favors the alternative, no safeguard.")
+    if 0 < split_frac < 1:
+        summary["split_certificate"] = split_certify(LA, LB, sid, K, c, alpha, bound, min_n, default, split_frac, seed)
+    if "probs_a" in d and "probs_b" in d:
+        summary["soft_fusion_brier_in_sample"] = {labels[k]: v for k, v in
+                                                  enumerate(soft_brier(np.asarray(d["probs_a"]), np.asarray(d["probs_b"]),
+                                                                       gts, sid, K))}
+    rows = {"case": np.arange(N), "dice_a": 1 - LA, "dice_b": 1 - LB, "W_lossA_minus_lossB": W, "dJ_ab": dJ,
+            "subset": sid, "switch_to_alt_insample": sw[sid].astype(int), "fused_dice_insample": 1 - np.where(sw[sid], Lalt, Ld)}
+    return rows, summary
+
+
+# ---- self-test for the two-model mode
+def _disk(c, r, hw=64):
+    yy, xx = np.ogrid[:hw, :hw]
+    return (yy - c[0]) ** 2 + (xx - c[1]) ** 2 <= r * r
+
+
+def _planted(n=1600, seed=0, good=(0.0, 1.0), bad=(5.0, 7.0)):
+    """Disk lesions. Subset f<=0.5: A good, B bad; subset f>0.5: reverse (Dice gap about 0.3)."""
+    rng = np.random.default_rng(seed)
+    f = rng.uniform(size=n)
+    gts = np.zeros((n, 64, 64), bool)
+    pa, pb = np.zeros_like(gts), np.zeros_like(gts)
+
+    def shifted(s):
+        ang = rng.uniform(0, 2 * np.pi)
+        return _disk((32 + s * np.sin(ang), 32 + s * np.cos(ang)), 10)
+    for i in range(n):
+        gts[i] = _disk((32, 32), 10)
+        a_good = f[i] <= 0.5
+        pa[i] = shifted(rng.uniform(*(good if a_good else bad)))
+        pb[i] = shifted(rng.uniform(*(bad if a_good else good)))
+    return dict(gts=gts, preds_a=pa, preds_b=pb, features=f[:, None], feature_names=np.array(["f"]))
+
+
+def selftest_two_model():
+    ok = True
+
+    def check(name, cond, info=""):
+        nonlocal ok
+        ok &= bool(cond)
+        print(f"[{'PASS' if cond else 'FAIL'}] {name} {info}")
+
+    rng = np.random.default_rng(1)
+    # (1) Prop D1: closed form equals direct computation; D2: refinement monotone
+    n = 4000
+    sid = rng.integers(0, 4, n)
+    LA = rng.uniform(0, 0.2, n) + np.array([0.0, 0.05, -0.05, 0.0])[sid]
+    LB = rng.uniform(0, 0.2, n)
+
+    def gain_closed(sid_):
+        ks = np.unique(sid_)
+        p = np.array([(sid_ == k).mean() for k in ks])
+        D = np.array([(LA - LB)[sid_ == k].mean() for k in ks])
+        return 0.5 * ((p * np.abs(D)).sum() - abs((p * D).sum()))
+
+    def gain_direct(sid_):
+        ks = np.unique(sid_)
+        best = sum((sid_ == k).mean() * min(LA[sid_ == k].mean(), LB[sid_ == k].mean()) for k in ks)
+        return min(LA.mean(), LB.mean()) - best
+    check("D1 closed form == direct", abs(gain_closed(sid) - gain_direct(sid)) < 1e-12,
+          f"({gain_closed(sid):.5f})")
+    sid2 = sid * 2 + rng.integers(0, 2, n)
+    oracle = 0.5 * (np.abs(LA - LB).mean() - abs((LA - LB).mean()))
+    check("D2 refinement monotone and below oracle", gain_closed(sid) <= gain_closed(sid2) + 1e-12 <= oracle + 2e-12,
+          f"({gain_closed(sid):.5f} <= {gain_closed(sid2):.5f} <= {oracle:.5f})")
+
+    # (2) D3 on random disk masks: pointwise bounds
+    gt = _disk((32, 32), 10)
+    viol_j = viol_d = 0
+    dj_all, w_all = [], []
+    for _ in range(400):
+        a = _disk(rng.uniform(26, 38, 2), rng.uniform(7, 13))
+        b = _disk(rng.uniform(26, 38, 2), rng.uniform(7, 13))
+        dj = jaccard_distance(a, b)
+        W_ = dice(b, gt) - dice(a, gt)           # = L_A - L_B
+        viol_j += abs(jaccard_distance(a, gt) - jaccard_distance(b, gt)) > dj + 1e-9
+        viol_d += abs(W_) > 2 * dj + 1e-6
+        dj_all.append(dj); w_all.append(W_)
+    check("D3 pointwise bounds (Jaccard and Dice)", viol_j == 0 and viol_d == 0, f"(violations {viol_j}, {viol_d})")
+    w_all = np.array(w_all)
+    check("D3 ceiling: oracle gain <= E d_J", 0.5 * (np.abs(w_all).mean() - abs(w_all.mean())) <= np.mean(dj_all))
+
+    # (3) end-to-end on planted data
+    d = _planted(n=1600)
+    rows, s = analyse_two_models(d, bins=["f=0.5"], default="auto", alpha=0.1, bound="hoeffding", cv=5)
+    tab = s["subsets"]
+    check("planted D_k have opposite signs (~ -0.3, +0.3)", tab[0]["D_k"] < -0.2 and tab[1]["D_k"] > 0.2,
+          f"({tab[0]['D_k']:.3f}, {tab[1]['D_k']:.3f})")
+    check("exactly one subset switched, the right one",
+          len(s["safe_assignment"]["switched_subsets"]) == 1 and sum(t["switch_to_alternative"] for t in tab) == 1)
+    sw_k = [i for i, t in enumerate(tab) if t["switch_to_alternative"]][0]
+    check("switched subset is where the alternative is better",
+          (s["safe_assignment"]["alternative"] == "A") == (tab[sw_k]["D_k"] < 0))
+    cf = s["cross_fitted"]
+    check("cross-fitted safe rule beats best single by about half the gap", cf["gain_safe_vs_best_single"] > 0.1 and cf["gain_safe_ci95"][0] > 0.05,
+          f"(gain {cf['gain_safe_vs_best_single']:.3f}, CI {cf['gain_safe_ci95'][0]:.3f}..{cf['gain_safe_ci95'][1]:.3f})")
+    check("pooled ceiling and violations", s["pooled"]["ceiling_holds"] and s["pooled"]["violations_dice"] == 0 and s["pooled"]["violations_jaccard"] == 0)
+    sc = s["split_certificate"]
+    check("split certificate > 0", sc["certified"] and sc["G_lower_bound"] > 0, f"(G_hat {sc['G_hat']:.3f}, lb {sc['G_lower_bound']:.3f})")
+    # provable range from a dJ bin: upper edge s -> c = min(1, 2 s)
+    d_close = _planted(n=400, seed=3, good=(0.0, 1.5), bad=(0.0, 1.5))     # models that mostly agree
+    rows_dj, s_dj = analyse_two_models(d_close, bins=["dJ=0.1"], cv=0, split_frac=0)
+    cs = sorted(round(t["c_k"], 12) for t in s_dj["subsets"])
+    check("range from dJ bin: c = 2*0.1 below the cut, 1 above", cs == [0.2, 1.0], f"(c_k = {cs})")
+    k_lo = [i for i, t in enumerate(s_dj["subsets"]) if t["c_k"] < 1][0]
+    in_lo = rows_dj["subset"] == k_lo
+    check("cases in the low-dJ bin really have |W| <= c_k",
+          in_lo.any() and np.abs(rows_dj["W_lossA_minus_lossB"][in_lo]).max() <= s_dj["subsets"][k_lo]["c_k"] + 1e-9,
+          f"(n={int(in_lo.sum())}, max|W|={np.abs(rows_dj['W_lossA_minus_lossB'][in_lo]).max():.3f})")
+    # empirical Bernstein also switches on the strong planted effect
+    _, s_b = analyse_two_models(d, bins=["f=0.5"], bound="bernstein", cv=0, split_frac=0)
+    check("empirical-Bernstein switches the planted subset", len(s_b["safe_assignment"]["switched_subsets"]) == 1)
+
+    # (4) null: alternative nowhere better -> safe rule switches at most alpha of the time; plug-in rule often switches
+    alpha, reps, K, nn = 0.1, 300, 4, 400
+    cnt = {"hoeffding": 0, "bernstein": 0, "none": 0}
+    for r in range(reps):
+        sid_ = rng.integers(0, K, nn)
+        u_ = np.clip(rng.normal(0, 0.05, nn), -1, 1)           # true gain 0 in every subset
+        for bd in cnt:
+            cnt[bd] += any(x["switch"] for x in assign_switches(u_, sid_, K, np.ones(K), alpha, bd, 20))
+    check("null: safe rules switch <= alpha", cnt["hoeffding"] / reps <= alpha and cnt["bernstein"] / reps <= alpha,
+          f"(hoeffding {cnt['hoeffding']/reps:.3f}, bernstein {cnt['bernstein']/reps:.3f})")
+    check("null: plug-in rule switches often (winner's curse)", cnt["none"] / reps > 0.5, f"({cnt['none']/reps:.3f})")
+
+    # (5) D6 soft fusion: identity and optimality
+    pa_, pb_ = rng.uniform(size=(40, 8, 8)), rng.uniform(size=(40, 8, 8))
+    y_ = (rng.uniform(size=(40, 8, 8)) > 0.5).astype(float)
+    sb = soft_brier(pa_, pb_, y_, np.zeros(40, int), 1)[0]
+    lam = sb["lambda_A"]
+    ident = lam * sb["R_A"] + (1 - lam) * sb["R_B"] - lam * (1 - lam) * sb["ambiguity"]
+    grid = [((l * pa_ + (1 - l) * pb_ - y_) ** 2).mean() for l in np.linspace(0, 1, 201)]
+    check("D6 identity and optimal lambda", abs(ident - sb["R_soft"]) < 1e-12 and sb["R_soft"] <= min(grid) + 1e-9
+          and sb["R_soft"] <= sb["R_hard_best"] + 1e-12)
+    print("\nTWO-MODEL SELFTEST", "PASSED" if ok else "FAILED")
+    return 0 if ok else 1
+
+
 # [註解] 命令列入口：讀 --npz → analyse → 寫出 per_case.csv、summary.json；--selftest 則執行自我測試。
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -457,12 +853,26 @@ def main():
     ap.add_argument("--gamma-over-delta", type=float, default=None, help="Gamma/Delta for the break-even precision test (Part A)")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--two-model", action="store_true", help="two-model routing mode (Part D)")
+    ap.add_argument("--bins", action="append", default=[], help="subset definition: name=cut1,cut2 or name=qN (repeatable; 'dJ' is built in)")
+    ap.add_argument("--default", default="auto", choices=["auto", "A", "B"], help="default model (should be fixed independently of the sample)")
+    ap.add_argument("--alpha", type=float, default=0.1, help="failure probability of the safe-switching guarantee")
+    ap.add_argument("--bound", default="hoeffding", choices=["hoeffding", "bernstein", "none"])
+    ap.add_argument("--range", type=float, default=1.0, dest="c_assume", help="ASSUMED bound c on |L_A - L_B| (default 1 is always valid)")
+    ap.add_argument("--cv", type=int, default=5, help="folds for the cross-fitted estimate (0 = skip)")
+    ap.add_argument("--min-n", type=int, default=20, help="subsets with fewer cases are never switched")
+    ap.add_argument("--split-frac", type=float, default=0.5, help="selection fraction for the split certificate (0 = skip)")
     a = ap.parse_args()
     if a.selftest:
-        sys.exit(selftest())
+        sys.exit(selftest() or selftest_two_model())
     if not a.npz:
         ap.error("--npz is required (or use --selftest)")
     d = dict(np.load(a.npz, allow_pickle=True))
+    if a.two_model:
+        rows, summary = analyse_two_models(d, a.bins, a.default, a.alpha, a.bound, a.c_assume, a.cv,
+                                           a.min_n, a.split_frac, a.seed)
+        _write_outputs(rows, summary, a.out_dir)
+        return
     taus = {kv.split("=")[0]: float(kv.split("=")[1]) for kv in a.tau}
     rows, summary = analyse(d, a.delta, tuple(a.ks), a.cand_thr, a.score, a.hit_frac, taus,
                             a.shape_features, a.gamma_over_delta, a.seed)
