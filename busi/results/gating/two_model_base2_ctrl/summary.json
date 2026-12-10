@@ -1,0 +1,107 @@
+{
+  "n_cases": 130,
+  "n_subsets": 3,
+  "alpha": 0.1,
+  "bound": "hoeffding",
+  "range_assumption_used": false,
+  "pooled": {
+    "mean_dice_A": 0.7818353207948995,
+    "mean_dice_B": 0.8280873852283246,
+    "mean_W_lossA_minus_lossB": 0.046252064433425104,
+    "W_ci95": [
+      0.024852914880122312,
+      0.07151245064092776
+    ],
+    "wilcoxon_p": 4.129071881468011e-05,
+    "E_abs_W": 0.07388280894470772,
+    "oracle_gain_case_level": 0.01381537225564131,
+    "mean_dJ": 0.24662518351248164,
+    "label_free_ceiling_E_dJ": 0.24662518351248164,
+    "ceiling_holds": true,
+    "violations_jaccard": 0,
+    "violations_dice": 0
+  },
+  "default_model_in_sample": "B",
+  "subsets": [
+    {
+      "subset": "dJ in (-inf,0.05]",
+      "n": 18,
+      "p": 0.13846153846153847,
+      "D_k": -0.00035403326539685317,
+      "sd_W": 0.00762972774912173,
+      "mean_dJ": 0.040161990660092496,
+      "c_k": 0.1,
+      "t_k": Infinity,
+      "gain_of_switching": 0.00035403326539685317,
+      "switch_to_alternative": false,
+      "certified_gain_lower_bound": null,
+      "better_by_plugin": "A"
+    },
+    {
+      "subset": "dJ in (0.05,0.15]",
+      "n": 55,
+      "p": 0.4230769230769231,
+      "D_k": 0.0040054873801217555,
+      "sd_W": 0.02003460919925856,
+      "mean_dJ": 0.09083190429961609,
+      "c_k": 0.3,
+      "t_k": 0.10550446166344969,
+      "gain_of_switching": -0.0040054873801217555,
+      "switch_to_alternative": false,
+      "certified_gain_lower_bound": null,
+      "better_by_plugin": "B"
+    },
+    {
+      "subset": "dJ in (0.15,inf]",
+      "n": 57,
+      "p": 0.43846153846153846,
+      "D_k": 0.1017340205125563,
+      "sd_W": 0.19268800813121686,
+      "mean_dJ": 0.4621509348817906,
+      "c_k": 1.0,
+      "t_k": 0.3454565949662702,
+      "gain_of_switching": -0.1017340205125563,
+      "switch_to_alternative": false,
+      "certified_gain_lower_bound": null,
+      "better_by_plugin": "B"
+    }
+  ],
+  "safe_assignment": {
+    "default": "B",
+    "alternative": "A",
+    "switched_subsets": [],
+    "statement": "No subset passes the safe threshold: keep the default model (or collect more cases)."
+  },
+  "in_sample_OPTIMISTIC": {
+    "risk_A": 0.21816467920510052,
+    "risk_B": 0.1719126147716754,
+    "plugin_partition_gain": 4.901999059341022e-05,
+    "risk_plugin_best_per_subset": 0.17186359478108196,
+    "risk_safe_rule": 0.1719126147716754
+  },
+  "cross_fitted": {
+    "folds": 5,
+    "risk_best_single": 0.1719126147716754,
+    "risk_safe_rule": 0.1719126147716754,
+    "risk_plugin_rule": 0.1719126147716754,
+    "gain_safe_vs_best_single": 0.0,
+    "gain_safe_ci95": [
+      0.0,
+      0.0
+    ],
+    "gain_plugin_vs_best_single": 0.0,
+    "gain_plugin_ci95": [
+      0.0,
+      0.0
+    ],
+    "note": "best_single = in-fold better pooled model (or the --default model); plug-in = switch where the subset mean favors the alternative, no safeguard."
+  },
+  "split_certificate": {
+    "default": "B",
+    "switched": [],
+    "G_hat": 0.0,
+    "G_lower_bound": 0.0,
+    "n_certify": 65,
+    "certified": false
+  }
+}

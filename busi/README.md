@@ -9,6 +9,7 @@
 6. 那 9 張大多各自獨立：把其中 6 張搬進訓練集，留下的 3 張多半仍是 0，9 張中只有 2 張（`benign (223)` 0.76、`benign (257)` 0.92）被同類影像帶起來（第 9 節）。
 7. 梯度對齊：Ψ8 加權清單的梯度和測試失敗影像的方向相反（17 維 rho_G −0.40、4,721 維 −0.37），隨機一般訓練影像也是負的（−0.18、−0.29），所以加權救不了這些影像（第 8.3 節）。
 8. 推論時換模型：只看 H-SAM 的 Ψ8，超過門檻（訓練集第 50–90 百分位）就改用 U-KAN，每個門檻都比只用 H-SAM 差（−0.019 到 −0.036，p < 0.05）；換錯的約為換對的 2 倍（第 10 節；所有模型的比較長條圖在第 10.1 節）。
+9. 異質化（教授 failure_diagnostics.py 新增的兩模型模式）：U-KAN 22 個 × H-SAM 11 個共 242 對，**沒有一對通過安全規則或分割驗證**；不加安全門檻時，只有配上較弱的星形先驗 H-SAM 才有進步，換完最高 0.836，仍低於單用最好的 H-SAM（psi8w3n_tc1 0.839）（第 11 節）。
 
 模型、切分、400 epoch、超參數、評估方式全部與 [U-KAN 官方](https://github.com/CUHK-AIM-Group/U-KAN) 相同，分析一律用最後一個 epoch（last）。
 對照組 base2、base3、moved、Ψ 專家的逐張結果在 [psi-weighted-ukan/results/percase](https://github.com/OwenWu930302/psi-weighted-ukan/tree/main/results/percase)。
@@ -49,7 +50,7 @@ SAM 類模型（H-SAM，CVPR 2024）的 Ψ 加權結果在 [psi-weighted-hsam](h
 | [results/diagnostics/](results/diagnostics/) | failure_diagnostics.py 的結果：每個模型一個資料夾，per_case.csv（每張一列）與 summary.json |
 | [results/examples/](results/examples/) | 預測圖（綠 = 標註、紅 = 預測、黃字 = Dice）：perturb/、sweep/ = 那 9 張的擾動與平移；low_other/ = 第 7.1 節的 6 張；benign_116/ = 原圖、標註、base2 輸出 |
 | [results/group_lists/](results/group_lists/) | 第 9 節每個分組模型搬進訓練集的 6 張 |
-| [results/gating/](results/gating/) | 第 10 節：只看 H-SAM 的 Ψ8 門檻換模型（`gate_simple_BUSI_*`），U-KAN × H-SAM |
+| [results/gating/](results/gating/) | 第 10 節：只看 H-SAM 的 Ψ8 門檻換模型（`gate_simple_BUSI_*`）；第 11 節：教授的兩模型檢查（`pairs_routing_BUSI.csv` = 242 對、`two_model_base2_ctrl/` = 對照組一對的完整輸出） |
 
 ## 1. 我們改了什麼：訓練時即時的資料增強，沒有增加樣本
 
@@ -441,6 +442,60 @@ H-SAM 對照組 `ctrl` 平均比 U-KAN 對照組 `base2` 好（0.8281 vs 0.7818�
 - 所有 U-KAN 模型都顯著低於 H-SAM 對照組；H-SAM 的 4 個模型與對照組差 −0.005 到 +0.001，都不顯著；Ψ8 門檻換模型在每個門檻都顯著較差。
 - 程式：[models_overview.py](code/models_overview.py)（讀 psi-weighted-ukan、psi-weighted-hsam 的逐張結果與本資料夾的 gate_simple_BUSI_summary.csv）。
 
+## 11. 異質化：教授的兩模型檢查 — [pairs_routing_BUSI.csv](results/gating/pairs_routing_BUSI.csv)
+
+**問題**：不看標註時，能不能把一部分影像交給 U-KAN、其他交給 H-SAM，讓平均 Dice 比單用較好的模型高？
+**方法**：教授 [failure_diagnostics.py](code/failure_diagnostics.py) 新增的 `--two-model` 模式（routing_theory 第 D 部分；本資料夾的版本 = 教授的新版 + 中文註解，自我測試全部通過）。
+程式：[pairs_routing.py](code/pairs_routing.py)（所有 U-KAN × H-SAM 兩兩配對）、[make_two_model_npz.py](code/make_two_model_npz.py)（對照組一對的輸入）；都在工作站的 H-SAM 資料夾執行。
+測試集 130 張，last；兩個模型的預測遮罩與標註都縮到 256×256（最近鄰）再算 Dice。標註只用來評估與估計 W，分組與換模型的規則都不看標註。
+
+**教授的程式做什麼**（A = U-KAN、B = H-SAM；每張的 L = 1 − Dice）
+
+| 步驟 | 算什麼 | 白話 |
+|---|---|---|
+| 1 | W = L_A − L_B | 每張影像 H-SAM 比 U-KAN 好多少（> 0 = H-SAM 好） |
+| 2 | 上限 = ½（E\|W\| − \|E W\|） | 假設知道答案、每張都挑對，比單用較好的模型多多少 |
+| 3 | 分組 | 用不看標註的特徵分組；這裡用 dJ = 兩個模型預測遮罩的 Jaccard 距離（兩個模型意見差多少），分成 < 0.05、0.05–0.15、> 0.15 三組 |
+| 4 | D_k = 第 k 組的平均 W | 這一組該交給誰 |
+| 5 | 安全規則（定理 D4） | 預設用整體較好的模型；只有某組的 D_k 信賴界（Hoeffding，α = 0.1）確定偏向另一個模型，才把那一組換過去 |
+| 6 | 交叉驗證增益（5 折） | 4 折決定換哪幾組、1 折評估，輪流做完；「直接規則」= 不加信賴界，D_k 偏向哪邊就換哪邊 |
+| 7 | 分割驗證（推論 D5） | 一半影像決定規則，另一半證明增益的下界 > 0 |
+| — | 命題 D1 | 每一組都是同一個模型比較好時，分組換模型的增益一定是 0 |
+
+**11.1 對照組一對**（U-KAN base2 × H-SAM ctrl；完整輸出：[two_model_base2_ctrl/](results/gating/two_model_base2_ctrl/) 的 `summary.json`、`per_case.csv`）
+
+| U-KAN base2 | H-SAM ctrl | 平均 W | p | 上限 | 平均 dJ | 安全規則換的組 | 交叉驗證增益 | 分割驗證 |
+|---|---|---|---|---|---|---|---|---|
+| 0.7818 | 0.8281 | +0.046 | < 0.001 | +0.014 | 0.247 | 0 | 0 | 未通過 |
+
+- H-SAM 平均好 0.046；就算每張都挑對，也只比單用 H-SAM 多 0.014。
+- 安全規則沒有任何一組有把握換成 U-KAN，所以結果就是單用 H-SAM。
+
+**11.2 全部配對**（U-KAN 22 個 × H-SAM 11 個 = 242 對）
+
+U-KAN：base2、base3、Ψ 專家（w3n、w10n、w20n 各 3 個）、資料增強與通用正則化（第 0 節，`drop1` / `drop3` = 表中的 drop10 / drop30）。
+H-SAM：ctrl、base、三個 Ψ 專家，以及 6 個特徵 loss 模型（[psi-weighted-hsam 第 8 節](https://github.com/OwenWu930302/psi-weighted-hsam)）。
+下表每個 H-SAM 一列，彙整它和 22 個 U-KAN 的配對；「換完最高」= 較好的單一模型 + 直接規則的交叉驗證增益，取 22 對中最高的。
+
+| H-SAM | 單用 Dice | 上限（最大） | 直接規則增益 > 0 | 其中信賴下界 > 0 | 換完最高 | 安全規則 / 分割驗證通過 |
+|---|---|---|---|---|---|---|
+| ctrl（對照組） | 0.8281 | 0.021 | 0 | 0 | 0.8281 | 0 / 0 |
+| base | 0.8292 | 0.023 | 2 | 0 | 0.8305 | 0 / 0 |
+| psi1w3n | 0.8244 | 0.029 | 0 | 0 | 0.8244 | 0 / 0 |
+| psi6w3n | 0.8228 | 0.023 | 1 | 0 | 0.8236 | 0 / 0 |
+| psi8w3n | 0.8233 | 0.026 | 0 | 0 | 0.8233 | 0 / 0 |
+| ctrl_tc1 | 0.8309 | 0.019 | 0 | 0 | 0.8309 | 0 / 0 |
+| **psi8w3n_tc1** | **0.8387** | 0.017 | 0 | 0 | **0.8387** | 0 / 0 |
+| ctrl_el1 | 0.8331 | 0.022 | 4 | 0 | 0.8353 | 0 / 0 |
+| psi8w3n_el1 | 0.8346 | 0.021 | 3 | 0 | 0.8352 | 0 / 0 |
+| ctrl_star5h | 0.8184 | 0.031 | 19 | 13 | 0.8362 | 0 / 0 |
+| psi1w3n_star5h | 0.8151 | 0.034 | 20 | 13 | 0.8256 | 0 / 0 |
+
+- **242 對都沒有通過安全規則或分割驗證。**
+- 不加安全門檻時，信賴下界 > 0 的 26 對全部是配上兩個星形先驗模型：這兩個 H-SAM 本身較弱（0.815–0.818），換一部分給 U-KAN 才有進步。
+- 換完最高 0.8362（ctrl_star5h），仍低於單用最好的 H-SAM psi8w3n_tc1（0.8387）；H-SAM 越好，上限越小（psi8w3n_tc1 只有 0.017），可以換的空間越少。
+- 結論：在 BUSI 上，換模型只能補救較弱的 H-SAM，贏不過最好的單一模型。測試集只有 130 張，也不足以證明 0.02–0.03 這麼小的增益（routing_theory 的備註）。
+
 ## CSV 欄位（以實際一列說明）
 
 - `aug_BUSI_models.csv`：`augmentation,busi_UKAN_shift,busi_UKAN_shift,517,flip+rot90 + shift32,0.0000,none,130,0.8184,0.8949,0.2326,0.0889,no,0.9389,0.1204` = 類別、模型（表中名稱）、訓練資料夾名稱、訓練張數、資料增強、Dropout、Ψ 加權、測試張數、測試集、一般、低分、那 9 張、9 張是否在訓練集、訓練集、差距。
@@ -456,6 +511,7 @@ H-SAM 對照組 `ctrl` 平均比 U-KAN 對照組 `base2` 好（0.8281 vs 0.7818�
 - `gate_simple_BUSI_summary.csv`：`psi8_gate_simple,0.7000,0.0536,155,130,49,14,32,0.7999,0.9221,18,-0.0282,0.0076` = 方法（always_hsam / always_ukan / psi8_gate_simple）、分位數、門檻 τ、訓練集 > τ 的張數、測試張數、改用 U-KAN 的張數、換對、換錯、平均 Dice、中位數、< 0.5 張數、和只用 H-SAM 的差、p。
 - `models_overview_BUSI.csv`：`U-KAN,base2,yes,,130,0.7818,19,-0.0463,0.0000` = 類別、模型、是否對照組、備註（門檻的 τ 與換了幾張）、測試張數、平均 Dice、< 0.5 張數、和 H-SAM 對照組的差、p。
 - `gate_simple_BUSI_percase.csv`：每張測試影像一列：H-SAM Ψ8、H-SAM 預測為空、H-SAM Dice、U-KAN Dice、兩者的差（U-KAN − H-SAM）、各門檻是否改用 U-KAN（`use_ukan_q50`…`use_ukan_q90`，1 = 換）。
+- `pairs_routing_BUSI.csv`：`base2,ctrl,0.7818,0.8281,0.8281,0.0463,0.0000,0.0739,0.0138,0.2466,B,0,,0.0000,…` = U-KAN 模型、H-SAM 模型、U-KAN Dice、H-SAM Dice、較好的單一模型、平均 W、Wilcoxon p、平均 \|W\|、上限、平均 dJ、預設模型（A = U-KAN、B = H-SAM）、安全規則換的組數、換的組；其後為交叉驗證增益（安全規則 `cf_gain_safe` 與 95% 信賴區間、直接規則 `cf_gain_plugin` 與 95% 信賴區間）、分割驗證是否通過、估計增益、下界。
 - `results/diagnostics/*/per_case.csv`：每張測試影像一列，`is_failure`（Dice < 0.5）、`failure_type`、`gt_rank`（命中的候選名次）、`gt_max_prob`（標註內最高機率）、梯度對齊（`rho_max`、`rho_G`、`A`…，只有 seed2981 有）、`flag_psi*`（是否被該 Ψ 標記）。
 
 ## 重新產生分析
@@ -477,4 +533,12 @@ python gate_simple.py --hsam ../outputs/gate/hsam_ctrl_last
 
 ```
 python busi/code/models_overview.py --hsam_repo ../psi-weighted-hsam --ukan_repo ../psi-weighted-ukan
+```
+
+第 11 節（工作站的 H-SAM 資料夾、hsam 環境；failure_diagnostics.py、pairs_routing.py、make_two_model_npz.py 放在同一個資料夾）：
+
+```
+python pairs_routing.py                       # 242 對 → results/gating/pairs_routing_BUSI.csv
+python make_two_model_npz.py                  # 對照組一對（U-KAN base2 × H-SAM ctrl）的輸入
+python failure_diagnostics.py --two-model --npz ../outputs/diag/two_model_BUSI.npz --out-dir ../outputs/diag/two_model_dJ --bins dJ=0.05,0.15 --default B --alpha 0.1 --bound hoeffding --cv 5
 ```
