@@ -1,0 +1,5 @@
+run,jepa,synthetic,anchor_test,expert_test,routed_test,flagged,n_test_failures,anchor_on_failures,routed_on_failures,oof_failures,syn_kept,flag,flag_auroc_D2,gain_hat,lower_bound,certified,covered,covered_lb,W1,W1_floor
+full,True,True,0.5242,0.5057,0.5301,0.1846,57,0.2607,0.2720,164,629,combined,0.6883,-0.0082,-0.3058,False,0.0500,-0.1899,9.1974,14.2068
+nojepa,False,True,0.6542,0.6144,0.6501,0.0923,33,0.2758,0.2717,242,927,tta,0.8553,-0.0014,-0.2990,False,0.0000,-0.3577,18.4235,25.3670
+nosyn,True,False,0.5356,0.5323,0.5357,0.3231,52,0.2391,0.2395,219,0,combined,0.6484,0.0008,-0.2968,False,0.0000,-0.2682,9.2321,15.6974
+nojepa_nosyn,False,False,0.6500,0.6480,0.6534,0.3308,36,0.2674,0.2651,241,0,tta,0.9602,-0.0008,-0.2984,False,0.5000,0.1206,18.0972,21.6522

@@ -1,0 +1,29 @@
+{
+  "m_failures": 8,
+  "n_training_cases": 413,
+  "kappa_median": 0.939540496608822,
+  "kappa_q10_q90": [
+    0.48451637724748003,
+    1.840501680673197
+  ],
+  "kappa_best_single_median": 0.18553830035700078,
+  "share_cos_positive": 0.5,
+  "covered_threshold_kappa": 0.7,
+  "covered_fraction": 0.5,
+  "covered_fraction_lower_bound": 0.12064321765371339,
+  "lower_bound_confidence": 0.9,
+  "lower_bound_validity": "valid only if these failures were NOT used to build the synthetic set, the weights, the expert, or any selection step",
+  "mean_gain_factor_(1-k^2)|g|^2": 0.024686417278651368,
+  "w1": {
+    "pca_dim": 10,
+    "m_real": 8,
+    "n_syn": 241,
+    "W1_real_syn": 18.097183753574402,
+    "W1_method": "exact",
+    "W1_real_ref": 21.018275047275306,
+    "W1_noise_floor_mean": 21.652191943259233,
+    "W1_noise_floor_p90": 24.40965327988412,
+    "note_floor": "floor uses halves of size m/2, so it overstates the floor at full size m",
+    "ratio_syn_to_ref": 0.86102135940601
+  }
+}

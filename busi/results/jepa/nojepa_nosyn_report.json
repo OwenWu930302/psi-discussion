@@ -1,0 +1,98 @@
+{
+  "cfg": {
+    "img": 256,
+    "patch": 16,
+    "dim": 192,
+    "depth": 6,
+    "heads": 3,
+    "pred_dim": 96,
+    "pred_depth": 3,
+    "bs": 8,
+    "seed": 0,
+    "use_jepa": false,
+    "jepa_epochs": 100,
+    "jepa_lr": 0.0005,
+    "ema_start": 0.996,
+    "n_target": 4,
+    "seg_epochs": 60,
+    "lr": 0.0003,
+    "oof_folds": 5,
+    "oof_epochs": 60,
+    "fail_dice": 0.5,
+    "use_synthetic": false,
+    "syn_per_failure": 20,
+    "syn_keep_per_failure": 5,
+    "emb_quantile": 0.5,
+    "syn_contrast_lo": 0.4,
+    "syn_contrast_hi": 1.0,
+    "expert_epochs": 15,
+    "expert_lr": 0.0001,
+    "beta_flag": 3.0,
+    "beta_syn": 1.0,
+    "replay_ratio": 1.0,
+    "l2sp": 0.1,
+    "flag": "tta",
+    "grid_K": 20,
+    "conf_delta": 0.1,
+    "cert_frac": 0.5,
+    "pca_note": "kappa/W1 are computed by failure_diagnostics.py --coverage"
+  },
+  "n_train": 413,
+  "n_val": 104,
+  "n_test": 130,
+  "n_D1": 52,
+  "n_D2": 52,
+  "anchor": {
+    "val_dice": 0.678349715872466,
+    "test_dice": 0.6499715331454122,
+    "val_failures_D1": 14,
+    "val_failures_D2": 8,
+    "test_failures": 36
+  },
+  "oof": {
+    "mean_dice": 0.3571836463157811,
+    "n_failures": 241
+  },
+  "expert": {
+    "train_set": {
+      "flagged": 241,
+      "synthetic": 0,
+      "replay": 172
+    },
+    "best_epoch": 8,
+    "selection_cases_D1": 14
+  },
+  "flag_used": "tta",
+  "flag_auroc": {
+    "tta": {
+      "D1": 0.8233082706766918,
+      "D2": 0.9602272727272727
+    }
+  },
+  "routing": {
+    "gain_hat": -0.0008400870322381951,
+    "margin": 0.29759194396884403,
+    "lower_bound": -0.29843203100108223,
+    "n": 52,
+    "delta": 0.1,
+    "certified": false,
+    "tau": 0.47239133719531823,
+    "gain_on_selection": 0.007789551075948582,
+    "flagged_fraction_cert": 0.3076923076923077
+  },
+  "test": {
+    "anchor": 0.6499715331454122,
+    "expert_everywhere": 0.648032945983074,
+    "routed": 0.6533866418912719,
+    "flagged_fraction": 0.33076923076923076,
+    "anchor_on_anchor_failures": 0.26736855106437496,
+    "routed_on_anchor_failures": 0.26505442852322475,
+    "n_anchor_failures": 36
+  },
+  "coverage_export": {
+    "n_D2_failures": 8,
+    "n_training_cases": 413,
+    "note": "no synthetic cases: emb_syn is the real training failures (W1 not informative)"
+  },
+  "seconds": 489.0
+}
