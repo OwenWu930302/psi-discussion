@@ -10,6 +10,7 @@
 7. 梯度對齊：Ψ8 加權清單的梯度和測試失敗影像的方向相反（17 維 rho_G −0.40、4,721 維 −0.37），隨機一般訓練影像也是負的（−0.18、−0.29），所以加權救不了這些影像（第 8.3 節）。
 8. 推論時換模型：只看 H-SAM 的 Ψ8，超過門檻（訓練集第 50–90 百分位）就改用 U-KAN，每個門檻都比只用 H-SAM 差（−0.019 到 −0.036，p < 0.05）；換錯的約為換對的 2 倍（第 10 節；所有模型的比較長條圖在第 10.1 節）。
 9. 異質化（教授 failure_diagnostics.py 新增的兩模型模式）：U-KAN 22 個 × H-SAM 11 個共 242 對，**沒有一對通過安全規則或分割驗證**；不加安全門檻時，只有配上較弱的星形先驗 H-SAM 才有進步，換完最高 0.836，仍低於單用最好的 H-SAM（psi8w3n_tc1 0.839）（第 11 節）。
+10. 教授的 JEPA 六步流程（JEPA 預訓練 → anchor → 找失敗 → 合成 → 專家 → 分流與認證）：小型 ViT 自己做分割的 anchor 只有 0.52–0.65，JEPA 預訓練反而變差（0.524 對 0.654），專家都比 anchor 差，**4 組都沒有通過認證**；驗證集的認證半邊只有 52 張，Hoeffding 下界本身就要扣 0.30，增益不可能被證明（第 12 節）。
 
 模型、切分、400 epoch、超參數、評估方式全部與 [U-KAN 官方](https://github.com/CUHK-AIM-Group/U-KAN) 相同，分析一律用最後一個 epoch（last）。
 對照組 base2、base3、moved、Ψ 專家的逐張結果在 [psi-weighted-ukan/results/percase](https://github.com/OwenWu930302/psi-weighted-ukan/tree/main/results/percase)。
@@ -50,6 +51,7 @@ SAM 類模型（H-SAM，CVPR 2024）的 Ψ 加權結果在 [psi-weighted-hsam](h
 | [results/diagnostics/](results/diagnostics/) | failure_diagnostics.py 的結果：每個模型一個資料夾，per_case.csv（每張一列）與 summary.json |
 | [results/examples/](results/examples/) | 預測圖（綠 = 標註、紅 = 預測、黃字 = Dice）：perturb/、sweep/ = 那 9 張的擾動與平移；low_other/ = 第 7.1 節的 6 張；benign_116/ = 原圖、標註、base2 輸出 |
 | [results/group_lists/](results/group_lists/) | 第 9 節每個分組模型搬進訓練集的 6 張 |
+| [results/jepa/](results/jepa/) | 第 12 節：`jepa_BUSI.csv`（4 組彙整）、`<組>_report.json`（教授程式的輸出）、`<組>_coverage.json`（κ、W1） |
 | [results/gating/](results/gating/) | 第 10 節：只看 H-SAM 的 Ψ8 門檻換模型（`gate_simple_BUSI_*`）；第 11 節：教授的兩模型檢查（`pairs_routing_BUSI.csv` = 242 對、`two_model_base2_ctrl/` = 對照組一對的完整輸出） |
 
 ## 1. 我們改了什麼：訓練時即時的資料增強，沒有增加樣本
@@ -496,6 +498,41 @@ H-SAM：ctrl、base、三個 Ψ 專家，以及 6 個特徵 loss 模型（[psi-w
 - 換完最高 0.8362（ctrl_star5h），仍低於單用最好的 H-SAM psi8w3n_tc1（0.8387）；H-SAM 越好，上限越小（psi8w3n_tc1 只有 0.017），可以換的空間越少。
 - 結論：在 BUSI 上，換模型只能補救較弱的 H-SAM，贏不過最好的單一模型。測試集只有 130 張，也不足以證明 0.02–0.03 這麼小的增益（routing_theory 的備註）。
 
+## 12. 教授的 JEPA 六步流程 — [jepa_BUSI.csv](results/jepa/jepa_BUSI.csv)
+
+**問題**：先用沒有標註的影像做 JEPA 預訓練，再找出失敗影像、合成類似的困難影像、訓練專家，最後讓「看起來會失敗」的影像交給專家，能不能被證明有幫助？（routing_theory 第 E 部分）
+**程式**：教授的 [jepa_expert_pipeline.py](code/jepa_expert_pipeline.py)、[jepa_pipeline_utils.py](code/jepa_pipeline_utils.py)（本資料夾的版本 = 教授的版本 + 中文 `# [註解]`；只改一行 `case_embeddings` 的 return，標 `[fix]`，清單為空時不出錯；自我測試通過）；資料轉換 [prep_busi_jepa.py](code/prep_busi_jepa.py)、執行 [run_jepa_busi.sh](code/run_jepa_busi.sh)（在工作站的 `~/桌面/JEPA` 執行）。
+**設定**：全部用教授的預設值，只改 `oof_epochs=60`（預設 30 時 5 折中有 3 折 Dice 為 0，合成步驟記憶體不足）。BUSI 切分同 U-KAN：訓練 413、驗證 104（分成 D1 52 張選擇、D2 52 張認證）、測試 130；影像縮到 256×256 灰階，Dice 在 256×256 上計算。4 組消融：有 / 無 JEPA 預訓練 × 有 / 無合成。
+
+**模型規模**：小型 ViT 編碼器（6 層、192 維、3 個注意力頭、patch 16 → 16×16 格，約 270 萬個參數）；預測器 3 層、96 維；分割模型 = 同一個編碼器 + 反卷積 decoder。
+
+| 步驟 | 函式 | 做什麼 |
+|---|---|---|
+| 1 JEPA 預訓練 | `pretrain_jepa`、`JEPA.loss` | 遮 4 個區塊，學生只看剩下的，預測器猜被遮區塊的特徵，和老師（學生的 EMA）看完整影像的特徵比 SmoothL1；用訓練 + 驗證 517 張、不用標註、100 epoch → `jepa.pt` |
+| 2 anchor | `SegNet`、`train_seg` | 編碼器從第 1 步的學生初始化，一般分割訓練 60 epoch |
+| 3 找失敗 | `oof_failures` | 5 折交叉，每折重新訓練、預測沒看過的那一折；Dice < 0.5 = 失敗 |
+| 4 合成 | `synthesize_case`、`select_synthetic` | 失敗影像抹掉原腫瘤、貼上別張的腫瘤（縮放、旋轉、降低對比）；只留 anchor 也失敗、特徵接近、梯度一致的 |
+| 5 專家 | `train_seg`（加權 + L2-SP） | 從 anchor 繼續：失敗 ×3 + 合成 ×1 + 正常 ×1，15 epoch |
+| 6 分流與認證 | `route_and_certify` | 旗標（驚訝度 + TTA 不一致度，不看標註）高的交給專家；D1 選門檻、D2 算 Hoeffding 下界（δ = 0.1），下界 > 0 才算認證通過 |
+
+**12.1 結果**（測試集 130 張；κ、W1 = [failure_diagnostics.py](code/failure_diagnostics.py) `--coverage`）
+
+| 組別 | JEPA | 合成 | anchor | 專家（全部用） | 分流 | 交給專家 | 測試失敗張數 | OOF 平均 / 失敗張數 | 保留的合成 | 旗標 AUROC（D2） | D2 增益 | 下界 | 認證 | κ 覆蓋率 | W1 / 雜訊底線 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| full | 有 | 有 | 0.524 | 0.506 | 0.530 | 18% | 57 | 0.530 / 164 | 629 | 0.69（合併） | −0.008 | −0.31 | 否 | 5% | 9.2 / 14.2 |
+| nosyn | 有 | 無 | 0.536 | 0.532 | 0.536 | 32% | 52 | 0.414 / 219 | 0 | 0.65（合併） | +0.001 | −0.30 | 否 | 0% | — |
+| nojepa | 無 | 有 | **0.654** | 0.614 | 0.650 | 9% | 33 | 0.359 / 242 | 927 | 0.86（TTA） | −0.001 | −0.30 | 否 | 0% | 18.4 / 25.4 |
+| nojepa_nosyn | 無 | 無 | 0.650 | 0.648 | 0.653 | 33% | 36 | 0.357 / 241 | 0 | **0.96**（TTA） | −0.001 | −0.30 | 否 | 50% | — |
+
+- **anchor 只有 0.52–0.65**：小型 ViT 從零學分割、只有 413 張訓練影像；同一份測試集上 H-SAM 對照組是 0.828、U-KAN 是 0.782。
+- **JEPA 預訓練讓 anchor 變差**（0.524 對 0.654）；但 5 折交叉的 OOF 平均反而較高（0.530 對 0.359），可能是每折訓練影像更少（約 330 張）時，預訓練才有幫助。
+- **專家都比 anchor 差**，分流和 anchor 只差 −0.004 到 +0.006。
+- **沒有一組通過認證**：D2 只有 52 張，Hoeffding 的扣除量 √(2 ln(1/δ) / n) = 0.30，增益要超過 0.30 Dice 才可能證明；實際增益在 ±0.01。
+- **旗標**：不用 JEPA 時只用 TTA 不一致度，AUROC 反而較高（0.86、0.96）；加上 JEPA 的驚訝度後降到 0.65–0.69。
+- **合成影像的特徵很接近真正的失敗影像**（W1 9.2，低於失敗影像彼此之間的 14.2），但梯度覆蓋率只有 5%（κ 中位數 1.07 > 0.7）：像，但對失敗影像的訓練方向沒有幫助。沒有合成的兩組 W1 沒有意義，不列。
+
+**12.2 延伸：第 1 步的編碼器當 H-SAM 的老師**：把 full 組的 `jepa.pt` 老師凍結，訓練 H-SAM 時多加一個 JEPA loss（小老師教大學生），測試 Dice 0.8280 → 0.8341，加 Ψ8 加權 0.8386（都不顯著），見 [psi-weighted-hsam](https://github.com/OwenWu930302/psi-weighted-hsam) 第 9 節。
+
 ## CSV 欄位（以實際一列說明）
 
 - `aug_BUSI_models.csv`：`augmentation,busi_UKAN_shift,busi_UKAN_shift,517,flip+rot90 + shift32,0.0000,none,130,0.8184,0.8949,0.2326,0.0889,no,0.9389,0.1204` = 類別、模型（表中名稱）、訓練資料夾名稱、訓練張數、資料增強、Dropout、Ψ 加權、測試張數、測試集、一般、低分、那 9 張、9 張是否在訓練集、訓練集、差距。
@@ -541,4 +578,10 @@ python busi/code/models_overview.py --hsam_repo ../psi-weighted-hsam --ukan_repo
 python pairs_routing.py                       # 242 對 → results/gating/pairs_routing_BUSI.csv
 python make_two_model_npz.py                  # 對照組一對（U-KAN base2 × H-SAM ctrl）的輸入
 python failure_diagnostics.py --two-model --npz ../outputs/diag/two_model_BUSI.npz --out-dir ../outputs/diag/two_model_dJ --bins dJ=0.05,0.15 --default B --alpha 0.1 --bound hoeffding --cv 5
+```
+
+第 12 節（工作站的 `~/桌面/JEPA`，hsam 環境；SET 改教授的預設值，不給 = 全部預設）：
+
+```
+SET="oof_epochs=60" nohup bash run_jepa_busi.sh > run_jepa_busi.log 2>&1 &   # 4 組 → runs/<組>/report.json、jepa_BUSI.csv
 ```
