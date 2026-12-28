@@ -11,6 +11,7 @@
 8. 推論時換模型：只看 H-SAM 的 Ψ8，超過門檻（訓練集第 50–90 百分位）就改用 U-KAN，每個門檻都比只用 H-SAM 差（−0.019 到 −0.036，p < 0.05）；換錯的約為換對的 2 倍（第 10 節；所有模型的比較長條圖在第 10.1 節）。
 9. 異質化（教授 failure_diagnostics.py 新增的兩模型模式）：U-KAN 22 個 × H-SAM 11 個共 242 對，**沒有一對通過安全規則或分割驗證**；不加安全門檻時，只有配上較弱的星形先驗 H-SAM 才有進步，換完最高 0.836，仍低於單用最好的 H-SAM（psi8w3n_tc1 0.839）（第 11 節）。
 10. 教授的 JEPA 六步流程（JEPA 預訓練 → anchor → 找失敗 → 合成 → 專家 → 分流與認證）：小型 ViT 自己做分割的 anchor 只有 0.52–0.65，JEPA 預訓練反而變差（0.524 對 0.654），專家都比 anchor 差，**4 組都沒有通過認證**；驗證集的認證半邊只有 52 張，Hoeffding 下界本身就要扣 0.30，增益不可能被證明（第 12 節）。
+11. **多個 H-SAM 合用**（第 13 節）：10 個 Ψ8 加權模型逐像素投票 0.8434 最高（比 H-SAM 對照組 +0.0154，p = 0.09）；一般影像用對照組、Ψ8 超過門檻才交給 Ψ8 加權 + 旋轉一致性的專家 0.8397（+0.0116，p = 0.03，未做多重比較校正），但只比單用該專家多 0.0009；依 Ψ1、Ψ6、Ψ8 做成樹狀、或逐張挑「最穩定」的專家都沒有更好。
 
 模型、切分、400 epoch、超參數、評估方式全部與 [U-KAN 官方](https://github.com/CUHK-AIM-Group/U-KAN) 相同，分析一律用最後一個 epoch（last）。
 對照組 base2、base3、moved、Ψ 專家的逐張結果在 [psi-weighted-ukan/results/percase](https://github.com/OwenWu930302/psi-weighted-ukan/tree/main/results/percase)。
@@ -52,7 +53,7 @@ SAM 類模型（H-SAM，CVPR 2024）的 Ψ 加權結果在 [psi-weighted-hsam](h
 | [results/examples/](results/examples/) | 預測圖（綠 = 標註、紅 = 預測、黃字 = Dice）：perturb/、sweep/ = 那 9 張的擾動與平移；low_other/ = 第 7.1 節的 6 張；benign_116/ = 原圖、標註、base2 輸出 |
 | [results/group_lists/](results/group_lists/) | 第 9 節每個分組模型搬進訓練集的 6 張 |
 | [results/jepa/](results/jepa/) | 第 12 節：`jepa_BUSI.csv`（4 組彙整）、`<組>_report.json`（教授程式的輸出）、`<組>_coverage.json`（κ、W1） |
-| [results/gating/](results/gating/) | 第 10 節：只看 H-SAM 的 Ψ8 門檻換模型（`gate_simple_BUSI_*`）；第 11 節：教授的兩模型檢查（`pairs_routing_BUSI.csv` = 242 對、`two_model_base2_ctrl/` = 對照組一對的完整輸出） |
+| [results/gating/](results/gating/) | 第 10 節：只看 H-SAM 的 Ψ8 門檻換模型（`gate_simple_BUSI_*`）；第 11 節：教授的兩模型檢查（`pairs_routing_BUSI.csv` = 242 對、`pairs_hsam_BUSI.csv` = H-SAM 兩兩 210 對、`two_model_base2_ctrl/` = 對照組一對的完整輸出）；第 13 節：門檻、樹狀、投票（`tree_vote_BUSI*`）、逐張選專家（`stable_expert_BUSI*`）、不看標註抓失敗（`disagree_auroc_BUSI*`） |
 
 ## 1. 我們改了什麼：訓練時即時的資料增強，沒有增加樣本
 
@@ -498,6 +499,10 @@ H-SAM：ctrl、base、三個 Ψ 專家，以及 6 個特徵 loss 模型（[psi-w
 - 換完最高 0.8362（ctrl_star5h），仍低於單用最好的 H-SAM psi8w3n_tc1（0.8387）；H-SAM 越好，上限越小（psi8w3n_tc1 只有 0.017），可以換的空間越少。
 - 結論：在 BUSI 上，換模型只能補救較弱的 H-SAM，贏不過最好的單一模型。測試集只有 130 張，也不足以證明 0.02–0.03 這麼小的增益（routing_theory 的備註）。
 
+**11.3 H-SAM 兩兩配對**（21 個 H-SAM = 210 對，[pairs_hsam_BUSI.csv](results/gating/pairs_hsam_BUSI.csv)，程式 [pairs_routing_hsam.py](code/pairs_routing_hsam.py)，規則同上）
+- 210 對都沒有通過安全規則或分割驗證；上限最大 0.028。
+- 不加安全門檻時 82 對的增益 > 0，14 對的信賴下界 > 0，換完最高 0.8428；同時比 210 對，這個數量和隨機出現的差不多，不能當成有效。
+
 ## 12. 教授的 JEPA 六步流程 — [jepa_BUSI.csv](results/jepa/jepa_BUSI.csv)
 
 **問題**：先用沒有標註的影像做 JEPA 預訓練，再找出失敗影像、合成類似的困難影像、訓練專家，最後讓「看起來會失敗」的影像交給專家，能不能被證明有幫助？（routing_theory 第 E 部分）
@@ -531,7 +536,49 @@ H-SAM：ctrl、base、三個 Ψ 專家，以及 6 個特徵 loss 模型（[psi-w
 - **旗標**：不用 JEPA 時只用 TTA 不一致度，AUROC 反而較高（0.86、0.96）；加上 JEPA 的驚訝度後降到 0.65–0.69。
 - **合成影像的特徵很接近真正的失敗影像**（W1 9.2，低於失敗影像彼此之間的 14.2），但梯度覆蓋率只有 5%（κ 中位數 1.07 > 0.7）：像，但對失敗影像的訓練方向沒有幫助。沒有合成的兩組 W1 沒有意義，不列。
 
-**12.2 延伸：第 1 步的編碼器當 H-SAM 的老師**：把 full 組的 `jepa.pt` 老師凍結，訓練 H-SAM 時多加一個 JEPA loss（小老師教大學生），測試 Dice 0.8280 → 0.8341，加 Ψ8 加權 0.8386（都不顯著），見 [psi-weighted-hsam](https://github.com/OwenWu930302/psi-weighted-hsam) 第 9 節。
+**12.2 延伸：第 1 步的編碼器當 H-SAM 的老師**：把 full 組的 `jepa.pt` 老師凍結，訓練 H-SAM 時多加一個 JEPA loss（小老師教大學生），測試 Dice 0.8280 → 0.8341，加 Ψ8 加權 0.8386（都不顯著），見 [psi-weighted-hsam](https://github.com/OwenWu930302/psi-weighted-hsam) 第 10 節。
+
+## 13. 多個 H-SAM 合用：門檻、樹狀、投票 — [tree_vote_BUSI.csv](results/gating/tree_vote_BUSI.csv)
+
+**問題**：Ψ 加權的專家對困難影像較好、對一般影像較差；不同 loss 救回的困難影像也不同。不再訓練，只把現有的 H-SAM 合起來用，能不能比單一模型好？
+模型都來自 [psi-weighted-hsam](https://github.com/OwenWu930302/psi-weighted-hsam)（last）；規則都先固定，不看測試集調整。困難樣本 = 對照組 `ctrl` 的 Dice < 0.5（14 張）；官方原版 H-SAM 在這 14 張就能救回 2 張（同該倉庫第 8.3 節），要明顯超過才算有效。
+
+![tree_vote](results/gating/tree_vote_BUSI.png)
+
+**圖怎麼讀**：灰 = 單一模型，藍 = 合用；左 = 測試集 Dice 與 p（和對照組比，Wilcoxon，沒有做多重比較校正），右 = 困難 14 張的平均與救回（≥ 0.5）張數；虛線 = 對照組。橫軸有放大。
+
+| 做法 | 怎麼做 | 測試集 Dice | 比對照組 | p | 困難 14 張 | 救回 |
+|---|---|---|---|---|---|---|
+| 單一模型 | 對照組 `ctrl` | 0.8280 | — | — | 0.212 | 0 |
+| 單一模型 | `psi8w3n_tc1`（Ψ8 加權 + 旋轉一致性） | 0.8388 | +0.0107 | 0.18 | 0.290 | 4 |
+| 門檻 | Ψ8 超過門檻 → `psi8w3n`，否則 `ctrl` | 0.8257 | −0.0023 | 0.88 | 0.253 | 3 |
+| 門檻 | Ψ8 超過門檻 → `psi8w3n_tc1`，否則 `ctrl` | 0.8397 | +0.0116 | 0.03 | 0.290 | 4 |
+| 樹狀 | 依序 Ψ8 → Ψ1 → Ψ6，第一個超過的交給該 Ψ 的專家（加權 + 旋轉） | 0.8397 | +0.0116 | 0.04 | 0.290 | 4 |
+| 投票 | Ψ1、Ψ6、Ψ8 三個專家（加權 + 旋轉） | 0.8358 | +0.0077 | 0.15 | 0.273 | 3 |
+| 投票 | Ψ8 加權的旋轉、彈性變形、JEPA 三個模型 | 0.8410 | +0.0129 | 0.07 | 0.318 | 4 |
+| **投票** | **10 個 Ψ8 加權模型** | **0.8434** | **+0.0154** | 0.09 | **0.328** | 4 |
+
+- 門檻 = 加權清單的最小值（Ψ1、Ψ8）與 > 0（Ψ6），用 `ctrl` 自己的預測算 Ψ，不看標註：Ψ8 標記 46 張、任一 Ψ 58 張，14 張困難樣本全部被 Ψ8 標記。
+- **門檻的好處是穩，不是高**：沒被標記的影像維持對照組的結果，所以和對照組比的 p 較小；但和單用 `psi8w3n_tc1` 只差 +0.0009（p = 0.73）。
+- **樹狀沒有比單一門檻好**：Ψ8 已經標到全部困難樣本，Ψ1、Ψ6 只多分到 12 張；和隨機分給三個專家比也不顯著（單尾 p = 0.15）。
+- **投票最高**：10 個模型單獨的平均約 0.832，投票後 0.8434，不必挑哪個模型最好；和最好的單一模型比 +0.0047（p = 0.47），還不能說顯著較好。
+- 共試了十多種規則，p = 0.03 經多重比較校正後不顯著。
+
+**13.1 逐張選專家** — [stable_expert_BUSI.csv](results/gating/stable_expert_BUSI.csv)
+
+J = Ψ8 加權 + JEPA、R = Ψ8 加權 + 旋轉一致性、E = Ψ8 加權 + 彈性變形。每個模型算兩個不看標註的分數：旋轉分數（Ψ8）與彈性分數（影像彈性變形後預測有沒有跟著變，[score_elastic_hsam.py](code/score_elastic_hsam.py)），換成各自訓練集中的百分位再比。
+
+| 規則 | 測試集 Dice | 比 J | p |
+|---|---|---|---|
+| 只用 J | 0.8386 | — | — |
+| 分數高的交給對應專家（J 的旋轉或彈性百分位 ≥ 0.7 時） | 0.8389 | +0.0003 | 0.70 |
+| 標記影像選三個模型中最穩定的 | 0.8379 | −0.0007 | 0.68 |
+| 標記影像隨機選（期望值） | 0.8375 | −0.0011 | — |
+| 標記影像每張都選對（用到標註，上限） | 0.8593 | +0.0206 | — |
+
+- 選「最穩定的」只贏過 53.5% 的隨機選法：困難樣本在三個模型上大多都很不穩定（百分位多在 0.95 以上），分數能找出困難影像，但分不出誰會畫對。
+- 不看標註抓 J 的失敗（11 張，[disagree_auroc_BUSI.csv](results/gating/disagree_auroc_BUSI.csv)）：Ψ8 0.87、彈性分數 0.92、三個模型的不一致程度 0.90；差距的信賴區間都包含 0。
+- 檔名加 `_ctrl_el1` 的是把 E 換成沒有加權的彈性變形模型；這個模型是看過測試結果才知道較好，只當補充（三個模型投票 0.8442）。
 
 ## CSV 欄位（以實際一列說明）
 
@@ -550,6 +597,8 @@ H-SAM：ctrl、base、三個 Ψ 專家，以及 6 個特徵 loss 模型（[psi-w
 - `gate_simple_BUSI_percase.csv`：每張測試影像一列：H-SAM Ψ8、H-SAM 預測為空、H-SAM Dice、U-KAN Dice、兩者的差（U-KAN − H-SAM）、各門檻是否改用 U-KAN（`use_ukan_q50`…`use_ukan_q90`，1 = 換）。
 - `pairs_routing_BUSI.csv`：`base2,ctrl,0.7818,0.8281,0.8281,0.0463,0.0000,0.0739,0.0138,0.2466,B,0,,0.0000,…` = U-KAN 模型、H-SAM 模型、U-KAN Dice、H-SAM Dice、較好的單一模型、平均 W、Wilcoxon p、平均 \|W\|、上限、平均 dJ、預設模型（A = U-KAN、B = H-SAM）、安全規則換的組數、換的組；其後為交叉驗證增益（安全規則 `cf_gain_safe` 與 95% 信賴區間、直接規則 `cf_gain_plugin` 與 95% 信賴區間）、分割驗證是否通過、估計增益、下界。
 - `results/diagnostics/*/per_case.csv`：每張測試影像一列，`is_failure`（Dice < 0.5）、`failure_type`、`gt_rank`（命中的候選名次）、`gt_max_prob`（標註內最高機率）、梯度對齊（`rho_max`、`rho_G`、`A`…，只有 seed2981 有）、`flag_psi*`（是否被該 Ψ 標記）。
+- `tree_vote_BUSI.csv`：規則、測試集 Dice、和 `ctrl` 的差與 p、和 `psi8w3n_tc1` 的差與 p、困難 14 張平均、救回張數、全部 130 張中 < 0.5 的張數。`_percase`：每張影像是否困難、樹狀分給哪個 Ψ、三個 Ψ、各模型與各規則的 Dice。
+- `stable_expert_BUSI.csv`：規則、測試集 Dice、和 J 的差與 p、困難 14 張平均與救回、< 0.5 張數、交給 R / E 的張數、比 J 好 / 差超過 0.01 的張數。`_percase`：每張影像三個模型的 Dice、兩種規則的選擇、不穩定程度。
 
 ## 重新產生分析
 
@@ -584,4 +633,13 @@ python failure_diagnostics.py --two-model --npz ../outputs/diag/two_model_BUSI.n
 
 ```
 SET="oof_epochs=60" nohup bash run_jepa_busi.sh > run_jepa_busi.log 2>&1 &   # 4 組 → runs/<組>/report.json、jepa_BUSI.csv
+```
+
+第 13 節（工作站的 H-SAM 資料夾、hsam 環境；程式放在同一個資料夾）：
+
+```
+python score_elastic_hsam.py       # 彈性分數（要用顯示卡）→ outputs/busi_HSAM_<模型>/elastic_last.csv
+python stable_expert_hsam.py       # 逐張選專家、不一致偵測
+python tree_vote_hsam.py           # 門檻、樹狀、投票
+python busi/code/plot_tree_vote_hsam.py   # 圖（psi-discussion 根目錄）
 ```
