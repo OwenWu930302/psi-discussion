@@ -6,8 +6,10 @@
    rho(測試分支 i, 訓練分支 j) = 測試分支 i 的影像梯度，與訓練分支 j 的平均梯度的 cos，取平均；> 0 = 加重那組訓練影像會讓這些測試影像的 loss 下降
    score = 對角線平均 − 非對角線平均；> 0 = 同症狀的訓練影像比不同症狀的更有幫助；p = 把訓練影像的症狀標籤隨機打亂 5000 次
    只用來檢查，不用來決定門檻或專家（會用到測試集標註）
-輸出：busi/results/gating/tree_loss_BUSI_diag.csv、tree_loss_BUSI_grad.csv
-用法（H-SAM 資料夾）：python diag_tree_hsam.py
+輸出：busi/results/gating/tree_loss_BUSI_diag.csv、tree_loss_BUSI_grad.csv；
+      psi-weighted-hsam 的 results/analysis/symptom_tree_BUSI_diag.csv（症狀樹 5 個、15 個專家各一列，給 diag_top_BUSI.png 用）
+用法（H-SAM 資料夾）：python diag_tree_hsam.py            # 5 個專家
+                      python diag_tree_hsam.py --set 15   # 15 個專家（先跑完 run_diag_feat_hsam.sh）；只做第 1 項，輸出 tree_loss_BUSI15_diag.csv
 """
 import argparse
 import os
@@ -27,13 +29,19 @@ ap.add_argument('--train_ref', default='../outputs/busi_HSAM_base/percase_last.c
 ap.add_argument('--train_list', default='../data/busi/lists/train_vol.txt')
 ap.add_argument('--wlist', default='../psi_lists/wcases_busi_psi8_rotation.csv')
 ap.add_argument('--out_dir', default=f'{H}/psi-discussion/busi/results/gating')
+ap.add_argument('--set', type=int, default=5, choices=[5, 15])
 args = ap.parse_args()
+NM = 'tree_loss_BUSI' + ('15' if args.set == 15 else '')
+if args.set == 15:
+    args.percase, args.rules = (f.replace('tree_loss_BUSI', NM) for f in (args.percase, args.rules))
 sys.path.insert(0, args.code)
 sys.dont_write_bytecode = True
 import failure_diagnostics as fd  # noqa: E402
 
 LEAF = ['small', 'pieces', 'contour', 'rest']
 X = {'JEPA': 'psi8w3n_jepaours', 'rotation': 'psi8w3n_tc1', 'elastic': 'psi8w3n_el1', 'Tversky': 'psi8w3n_tversky', 'Boundary': 'psi8w3n_boundary2'}
+if args.set == 15:
+    X = {f'Ψ{j}+{e}': m.replace('psi8', f'psi{j}') for j in (8, 1, 6) for e, m in X.items()}
 rd = lambda p: pd.read_csv(p, encoding='utf-8-sig')
 T = rd(args.percase).set_index('case')
 rule = rd(args.rules).set_index('rule').loc['train', LEAF]
@@ -53,6 +61,11 @@ for n, asg in [('control', dict.fromkeys(LEAF, 'control')), *((f'all {e}', dict.
     rows.append(dict(model=n, n_failures=int(f.sum()), delineation=int(t.get('delineation', 0)), wrong_choice=int(t.get('wrong-choice', 0)),
                      missed=int(t.get('missed', 0)), recall_at_1=float(np.mean(d.gt_rank[f].astype(float) == 1)),
                      psi8_auroc=fd.auroc(T.psi8_rotation.values, f)))
+    if n == 'tree':                                                        # 症狀樹：Ψ 用對照組的預測算（樹就是用它分流）
+        lo, hi = fd.auroc_ci(T.psi8_rotation.values, f)
+        p1 = T.psi1_convex.fillna(T.psi1_convex.max() + 1).values
+        tree = dict(model='symptom_tree_%d' % args.set, **{k: v for k, v in rows[-1].items() if k != 'model'}, psi8_auroc_lo=lo, psi8_auroc_hi=hi,
+                    psi1_auroc=fd.auroc(p1, f), psi6_auroc=fd.auroc(T.psi6_cc.values, f))
 S = pd.DataFrame(rows)
 print('錯誤類型（教授的定義，256×256；psi8_auroc = 對照組的 Ψ8 能不能事先看出失敗）')
 print(S.round(3).to_string(index=False))
@@ -61,7 +74,14 @@ ch = pd.DataFrame({'leaf': T.leaf, 'control': a.failure_type, 'tree': b.failure_
 print('\n失敗影像的前後')
 print(ch.round(2).to_string())
 os.makedirs(args.out_dir, exist_ok=True)
-S.to_csv(os.path.join(args.out_dir, 'tree_loss_BUSI_diag.csv'), index=False, encoding='utf-8-sig', float_format='%.4f')
+S.to_csv(os.path.join(args.out_dir, NM + '_diag.csv'), index=False, encoding='utf-8-sig', float_format='%.4f')
+F = os.path.join(args.diag, '..', 'analysis', 'symptom_tree_BUSI_diag.csv')
+old = rd(F) if os.path.exists(F) else pd.DataFrame(columns=['model'])
+Q = pd.concat([old[old.model != tree['model']], pd.DataFrame([tree])], ignore_index=True)
+Q = Q.astype({k: int for k in ('n_failures', 'delineation', 'wrong_choice', 'missed')})
+Q.sort_values('model', key=lambda s: s.str.split('_').str[-1].astype(int)).to_csv(F, index=False, encoding='utf-8-sig', float_format='%.4f')
+if args.set == 15:
+    sys.exit(0)
 
 if not os.path.exists(args.npz):
     sys.exit(f'\n找不到 {args.npz}，略過分組梯度')

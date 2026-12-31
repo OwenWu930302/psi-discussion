@@ -13,7 +13,7 @@
   cv         測試集 5 折 × 200 次：4 折挑每個分支最好的專家、剩下 1 折打分數 → 「用別的影像挑專家」的誠實估計
   matched    只有 --set 15：每個分支只從「對應的 Ψ」加權的專家裡挑（pieces→Ψ6、contour→Ψ1、small 與 rest→Ψ8），再用訓練集決定哪一種 loss
   best_test  直接用測試集挑（偏樂觀，只能當上限與假設，要在別的資料集驗證）
-輸出（--out_dir）：tree_loss_<name>.csv（每種決定方式）、tree_loss_<name>_leaf.csv（分支 × 專家的平均 Dice，看哪個分支需要改進）、tree_loss_<name>_percase.csv
+輸出（--out_dir）：tree_loss_<name>.csv（每種決定方式）、tree_loss_<name>_leaf.csv（分支 × 專家的平均 Dice，看哪個分支需要改進）、tree_loss_<name>_train.csv（同上，訓練集；train 規則用）、tree_loss_<name>_percase.csv
 用法（H-SAM 資料夾，不用顯示卡）：python tree_loss_hsam.py            # 5 個 Ψ8 專家
                                   python tree_loss_hsam.py --set 15   # 3 種 Ψ × 5 種 loss（run_hsam_psi16.sh 跑完後），輸出 tree_loss_BUSI15*.csv
 """
@@ -137,6 +137,9 @@ print('cv 每個分支選到的專家：' + '；'.join(f'{k} ' + '、'.join(f'{e
 os.makedirs(args.out_dir, exist_ok=True)
 o = os.path.join(args.out_dir, f'tree_loss_{args.name}')
 S.to_csv(o + '.csv', index=False, encoding='utf-8-sig', float_format='%.4f')
+TM = pd.DataFrame({e: [TR.loc[LT == k, e].mean() for k in LEAF] for e in X}, index=pd.Index(LEAF, name='leaf'))
+TM.insert(0, 'n_train', [int((LT == k).sum()) for k in LEAF])
+TM.to_csv(o + '_train.csv', encoding='utf-8-sig', float_format='%.4f')
 M.to_csv(o + '_leaf.csv', index=False, encoding='utf-8-sig', float_format='%.4f')
 pd.DataFrame({'leaf': L, 'hard': np.where(hard, 'yes', 'no'), 'pred_pixels': T.pred_pixels, **{k: T[k] for k in PSI}, 'control': C, **{e: D[e] for e in X},
               **{f'tree_{n}': route(a) for n, a in per.items()}}).to_csv(o + '_percase.csv', index_label='case', encoding='utf-8-sig', float_format='%.4f')
