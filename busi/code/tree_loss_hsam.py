@@ -11,9 +11,11 @@
   prior      依 loss 的用途事先指定：small→Tversky、pieces→JEPA、contour→Boundary、rest→旋轉
   train      訓練集：同一分支的訓練影像上平均 Dice 最高的專家（專家看過這些影像，所以差距很小、可能不準）
   cv         測試集 5 折 × 200 次：4 折挑每個分支最好的專家、剩下 1 折打分數 → 「用別的影像挑專家」的誠實估計
+  matched    只有 --set 15：每個分支只從「對應的 Ψ」加權的專家裡挑（pieces→Ψ6、contour→Ψ1、small 與 rest→Ψ8），再用訓練集決定哪一種 loss
   best_test  直接用測試集挑（偏樂觀，只能當上限與假設，要在別的資料集驗證）
 輸出（--out_dir）：tree_loss_<name>.csv（每種決定方式）、tree_loss_<name>_leaf.csv（分支 × 專家的平均 Dice，看哪個分支需要改進）、tree_loss_<name>_percase.csv
-用法（H-SAM 資料夾，不用顯示卡）：python tree_loss_hsam.py
+用法（H-SAM 資料夾，不用顯示卡）：python tree_loss_hsam.py            # 5 個 Ψ8 專家
+                                  python tree_loss_hsam.py --set 15   # 3 種 Ψ × 5 種 loss（run_hsam_psi16.sh 跑完後），輸出 tree_loss_BUSI15*.csv
 """
 import argparse
 import os
@@ -33,10 +35,15 @@ ap.add_argument('--train_ref', default='base', help='訓練集 Ψ 與面積門�
 ap.add_argument('--control_psi', default='../outputs/diag/psi_ctrl/percase_last.csv', help='對照組的 Ψ（percase_last.csv 沒有 Ψ 時用）')
 ap.add_argument('--experts', nargs='+', default=['JEPA=psi8w3n_jepaours', 'rotation=psi8w3n_tc1', 'elastic=psi8w3n_el1', 'Tversky=psi8w3n_tversky', 'Boundary=psi8w3n_boundary2'])
 ap.add_argument('--prior', nargs=4, default=['Tversky', 'JEPA', 'Boundary', 'rotation'], help='small pieces contour rest')
+ap.add_argument('--set', type=int, default=5, choices=[5, 15])
 ap.add_argument('--out_dir', default=os.path.expanduser('~/桌面/論文/psi-discussion/busi/results/gating'))
 args = ap.parse_args()
 LEAF = ['small', 'pieces', 'contour', 'rest']
 PSI = ['psi1_convex', 'psi6_cc', 'psi8_rotation']
+if args.set == 15:
+    K = {'JEPA': 'jepaours', 'rotation': 'tc1', 'elastic': 'el1', 'Tversky': 'tversky', 'Boundary': 'boundary2'}
+    args.experts = [f'Ψ{j}+{n}=psi{j}w3n_{k}' for j in (8, 1, 6) for n, k in K.items()]
+    args.prior, args.name = [f'Ψ8+{e}' for e in args.prior], args.name + '15'
 X = dict(e.split('=') for e in args.experts)
 
 
@@ -88,6 +95,9 @@ per['prior'] = args.prior
 if all(set(tr) <= set(r.index) for r in R.values()):
     TR = pd.DataFrame({e: r.loc[tr, 'dice'] for e, r in R.items()})
     per['train'] = [TR[LT == k].mean().idxmax() for k in LEAF]
+    if args.set == 15:
+        mt = {'small': 'Ψ8', 'pieces': 'Ψ6', 'contour': 'Ψ1', 'rest': 'Ψ8'}
+        per['matched'] = [TR.loc[LT == k, [e for e in X if e.startswith(mt[k])]].mean().idxmax() for k in LEAF]
     print('\n訓練集同一分支的平均 Dice（train 規則用）')
     print(TR.groupby(LT).mean().reindex(LEAF).round(4).to_string())
 else:
@@ -119,7 +129,8 @@ pd.set_option('display.width', 250)
 pd.set_option('display.max_columns', 50)
 print('\n表 2：每個分支交給誰，與結果')
 print(S.round(4).to_string(index=False))
-al = np.array([route(a).mean() for a in product(X, repeat=4)])
+part = [[D.loc[L == k, e].sum() for e in X] for k in LEAF]                                   # 每個分支、每個專家的總和
+al = np.array([(C[L == 'control'].sum() + sum(v)) / len(C) for v in product(*part)])
 print(f'\n全部 {len(al)} 種分配：平均 {al.mean():.4f}、最低 {al.min():.4f}、最高 {al.max():.4f}；' +
       '、'.join(f'{n} 贏過 {np.mean(al < route(a).mean()):.0%}' for n, a in per.items()))
 print('cv 每個分支選到的專家：' + '；'.join(f'{k} ' + '、'.join(f'{e} {n / sum(v.values()):.0%}' for e, n in sorted(v.items(), key=lambda t: -t[1])[:3]) for k, v in pick.items() if v))

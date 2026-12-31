@@ -2,6 +2,7 @@
 樹狀分流的圖（讀 tree_loss_<name>.csv、_leaf.csv、_percase.csv）
   tree_loss_<name>_flow.png  最終的樹：每個分支交給訓練集選出的專家
   tree_loss_<name>.png       分支 × 專家的平均 Dice
+  tree_loss_<name>_hard.png  困難樣本（對照組 Dice < 0.5）逐張：對照組、五個專家、症狀樹
 用法（psi-discussion 根目錄）：python busi/code/plot_tree_loss_hsam.py [結果資料夾] [name]
 """
 import os
@@ -114,3 +115,46 @@ note(4.9, 1.12, 'rest', CH['rest'])
 ax.text(0.4, 0.25, 'Ψ8 + X = H-SAM trained with the Ψ8-flagged images weighted ×3, plus loss X.  Hard = control Dice < 0.5.', fontsize=10, color=INK2, va='center')
 fig.subplots_adjust(0.01, 0.01, 0.99, 0.99)
 fig.savefig(os.path.join(R, f'tree_loss_{N}_flow.png'), dpi=150, facecolor='white')
+
+# 困難樣本逐張
+D = T[T.hard == 'yes'].copy()
+used = pd.Series({c: 'control' if D.at[c, 'leaf'] == 'control' else CH[D.at[c, 'leaf']] for c in D.index})
+D['ok'] = D.tree_train >= 0.5
+D = D.sort_values(['ok', 'tree_train', 'control'], ascending=False)
+cm = plt.get_cmap('Blues')
+cols = [('control', 'control', 0.0)] + [(e, f'Ψ8 + {e}', 1.35 + j) for j, e in enumerate(E)] + [('tree_train', 'symptom tree', 6.75)]
+n = len(D)
+fig, ax = plt.subplots(figsize=(13, 9.2))
+for i, c in enumerate(D.index):
+    for k, _, x in cols:
+        v = D.at[c, k]
+        ax.add_patch(Rectangle((x, i), 0.95, 0.92, color=cm(0.08 + 0.85 * v), zorder=2))
+        if v >= 0.5:
+            ax.add_patch(Rectangle((x + 0.03, i + 0.03), 0.89, 0.86, fill=False, ec=INK, lw=1.8, zorder=3))
+        ax.text(x + 0.475, i + 0.47, f'{v:.2f}', ha='center', va='center', fontsize=10, color='white' if v > 0.55 else INK,
+                fontweight='bold' if k == 'tree_train' else 'normal', zorder=4)
+    g = D.at[c, 'tree_train'] - D.at[c, 'control']
+    ax.text(8.2, i + 0.47, f'{g:+.2f}' if abs(g) >= 0.005 else '0.00', ha='center', va='center', fontsize=10.5,
+            fontweight='bold' if abs(g) >= 0.1 else 'normal', color=BLUE if g >= 0.1 else '#c0392b' if g <= -0.1 else INK2)
+    ax.text(8.75, i + 0.47, f'{D.at[c, "leaf"]} → {used[c]}', ha='left', va='center', fontsize=10, color=INK)
+for k, l, x in cols:
+    ax.text(x + 0.475, -0.25, l.replace(' + ', ' +\n'), ha='center', va='bottom', fontsize=10, color=INK, fontweight='bold' if k == 'tree_train' else 'normal')
+    ax.text(x + 0.475, n + 0.42, int((D[k] >= 0.5).sum()), ha='center', va='center', fontsize=12, fontweight='bold', color=INK)
+    ax.text(x + 0.475, n + 1.0, f'{D[k].mean():.3f}', ha='center', va='center', fontsize=10, color=INK2)
+ax.text(8.2, -0.25, 'tree −\ncontrol', ha='center', va='bottom', fontsize=10, color=INK)
+ax.text(8.75, -0.25, 'branch → expert used', ha='left', va='bottom', fontsize=10, color=INK)
+ax.text(-0.15, n + 0.42, 'rescued (≥ 0.5)', ha='right', va='center', fontsize=10, color=INK)
+ax.text(-0.15, n + 1.0, 'mean Dice', ha='right', va='center', fontsize=10, color=INK2)
+ax.plot([-0.05, 10.7], [int(D.ok.sum()) - 0.04] * 2, color='#c0392b', lw=1.3, ls='--', zorder=5)
+ax.set_yticks([i + 0.46 for i in range(n)], D.index, fontsize=10.5)
+ax.set_xticks([])
+ax.tick_params(length=0)
+ax.set_xlim(-0.1, 10.8)
+ax.set_ylim(n + 1.4, -1.0)
+for q in ax.spines.values():
+    q.set_visible(False)
+z = D.control < 0.005
+fig.text(0.02, 0.975, f'The symptom tree rescues {int(D.ok.sum())} of the {n} hardest images, including {int((D.ok & z).sum())} of the {int(z.sum())} that were 0', fontsize=14, fontweight='bold', color=INK, va='top')
+fig.text(0.02, 0.94, 'Hardest = control Dice < 0.5.  Cell = Dice (darker = better), outlined = rescued (≥ 0.5).  Images above the red line are rescued by the tree.', fontsize=10, color=INK2, va='top')
+fig.subplots_adjust(left=0.12, right=0.99, top=0.90, bottom=0.01)
+fig.savefig(os.path.join(R, f'tree_loss_{N}_hard.png'), dpi=150, facecolor='white')
